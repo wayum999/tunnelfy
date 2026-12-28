@@ -98,20 +98,11 @@ class CloudflaredUi {
   private async lookUpAndOffer(logger: Logger, action: Action): Promise<Usable | undefined> {
     for (;;) {
       const result = await this.lookUp();
-      if (result.discarded) {
-        void vscode.window.showWarningMessage(Messages.CLOUDFLARED_STORED_COPY_CHANGED);
+      if (result.kind === "found") {
+        return this.useFound(logger, result);
       }
+      this.reportDiscarded(result);
       switch (result.kind) {
-        case "found":
-          if (result.unreadable) {
-            this.warnUnreadableOnce(result.unreadable.code);
-          }
-          // Only a downloaded copy can be outdated, and it is used while the current one arrives
-          if (result.outdated) {
-            this.replaceInBackground(logger, result.version);
-          }
-          logger.debug(LogComponent.EXTENSION, `Using cloudflared ${result.version} at ${result.path}`);
-          return { path: result.path, version: result.version, source: result.source };
         case "unusable": {
           const next = await this.afterFailure(action, this.reportUnusable(result));
           if (next === "again") {
@@ -127,6 +118,26 @@ class CloudflaredUi {
           this.reportPassedOver(result.passedOver);
           return this.offerDownload(logger, action);
       }
+    }
+  }
+
+  /** Takes what a lookup found: says what there is to say about it, and replaces an older copy. */
+  private useFound(logger: Logger, result: Extract<FindResult, { kind: "found" }>): Usable {
+    this.reportDiscarded(result);
+    if (result.unreadable) {
+      this.warnUnreadableOnce(result.unreadable.code);
+    }
+    // Only a downloaded copy can be outdated, and it is used while the current one arrives
+    if (result.outdated) {
+      this.replaceInBackground(logger, result.version);
+    }
+    logger.debug(LogComponent.EXTENSION, `Using cloudflared ${result.version} at ${result.path}`);
+    return { path: result.path, version: result.version, source: result.source };
+  }
+
+  private reportDiscarded(result: FindResult): void {
+    if (result.discarded) {
+      void vscode.window.showWarningMessage(Messages.CLOUDFLARED_STORED_COPY_CHANGED);
     }
   }
 
@@ -267,7 +278,8 @@ class CloudflaredUi {
 
   /**
    * Downloads the current version before the action goes on, for as long as the user asks to try
-   * again. `withdrawn` is the version it replaces, when that is why it is fetched.
+   * again and no cloudflared has turned up meanwhile. `withdrawn` is the version it replaces, when
+   * that is why it is fetched.
    */
   private async download(
     logger: Logger,
@@ -305,6 +317,13 @@ class CloudflaredUi {
         if (next !== "again") {
           return next?.outcome;
         }
+      }
+      // Reached only after Try Again. cloudflared may have turned up while the message was open,
+      // so it is looked for once, outside the try: a failed lookup is not a failed download
+      await this.replacement;
+      const result = await this.lookUp();
+      if (result.kind === "found") {
+        return this.useFound(logger, result);
       }
     }
   }

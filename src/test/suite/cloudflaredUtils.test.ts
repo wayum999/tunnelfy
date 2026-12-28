@@ -607,6 +607,19 @@ suite("cloudflared dialogs", () => {
       assert.strictEqual(fixture.statusBar.tooltip, Messages.CLOUDFLARED_FOUND_OWN("2024.1.0", own));
     });
 
+    test("and then answered with Try Again uses a cloudflared that appeared meanwhile", async () => {
+      leaveFailuresOpen(DOWNLOAD);
+      const first = await failedDownload();
+      const own = fixture.ownCloudflared("2024.1.0");
+
+      open[0](RETRY);
+
+      assert.strictEqual(await first.path, own);
+      assert.strictEqual(fixture.urls.length, 1, "downloaded what was already there");
+      assert.strictEqual(window.progress.length, 1);
+      assert.strictEqual(fixture.statusBar.tooltip, Messages.CLOUDFLARED_FOUND_OWN("2024.1.0", own));
+    });
+
     test("and then answered with Try Again joins the download a later action started", async () => {
       leaveFailuresOpen(DOWNLOAD, DOWNLOAD);
       const first = await failedDownload();

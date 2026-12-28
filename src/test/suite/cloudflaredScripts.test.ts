@@ -417,3 +417,88 @@ suite("cloudflared release age check", () => {
     assert.strictEqual(manifest.scripts["cloudflared:age"], "node scripts/check-cloudflared-age.js");
   });
 });
+
+suite("real download job", () => {
+  /** The workflow without its comments and empty lines, indentation kept */
+  const workflow = fs
+    .readFileSync(path.join(repoRoot, ".github", "workflows", "real-download.yml"), "utf8")
+    .split(/\r?\n/)
+    .filter((line) => line.trim() && !line.trim().startsWith("#"));
+
+  /** What stands under a top-level key */
+  function under(key: string): string[] {
+    const start = workflow.indexOf(`${key}:`);
+    assert.ok(start >= 0, `the workflow has no ${key}`);
+    const rest = workflow.slice(start + 1);
+    const end = rest.findIndex((line) => !line.startsWith(" "));
+    return end < 0 ? rest : rest.slice(0, end);
+  }
+
+  /** How the compiled suite registers itself when the variable has this value */
+  function registration(asked: string | undefined): string[] {
+    const file = require.resolve("./realDownload.test");
+    const globals = globalThis as unknown as { suite: unknown };
+    const { suite: realSuite } = globals;
+    const loaded = require.cache[file];
+    const before = process.env.TUNNELFY_REAL_DOWNLOAD;
+    const calls: string[] = [];
+    const record = (how: string) => (title: string) => {
+      calls.push(`${how} ${title}`);
+    };
+    const setVariable = (value: string | undefined) => {
+      if (value === undefined) {
+        delete process.env.TUNNELFY_REAL_DOWNLOAD;
+      } else {
+        process.env.TUNNELFY_REAL_DOWNLOAD = value;
+      }
+    };
+    try {
+      setVariable(asked);
+      globals.suite = Object.assign(record("run"), { skip: record("skip") });
+      delete require.cache[file];
+      require(file);
+    } finally {
+      globals.suite = realSuite;
+      setVariable(before);
+      delete require.cache[file];
+      if (loaded) {
+        require.cache[file] = loaded;
+      }
+    }
+    return calls;
+  }
+
+  test("starts only on a push to a real-download/ branch", () => {
+    assert.strictEqual(workflow.filter((line) => /^["']?on["']?\s*:/.test(line)).length, 1);
+    assert.deepStrictEqual(under("on"), ["  push:", '    branches: ["real-download/**"]']);
+  });
+
+  test("can only read the repository and is given no secret", () => {
+    assert.deepStrictEqual(under("permissions"), ["  contents: read"]);
+    assert.strictEqual(workflow.filter((line) => /^\s*permissions\s*:/.test(line)).length, 1);
+    assert.deepStrictEqual(
+      workflow.filter((line) => /secrets|github\.token/i.test(line)),
+      [],
+    );
+  });
+
+  test("runs the real suite on Windows and macOS, within a time limit, and demands its result", () => {
+    const text = workflow.map((line) => line.trim());
+    for (const line of [
+      "os: [windows-latest, macos-latest]",
+      'TUNNELFY_REAL_DOWNLOAD: "1"',
+      'TUNNELFY_NETWORK_TESTS: "1"',
+      "npx vscode-test --run out/test/test/suite/realDownload.test.js 2>&1 | tee real-download.log",
+      'grep -q "real-download: PASSED" real-download.log',
+    ]) {
+      assert.ok(text.includes(line), line);
+    }
+    assert.ok(text.some((line) => /^timeout-minutes: \d+$/.test(line)), "no time limit");
+  });
+
+  test("the default run skips the suite, which runs only when asked for", () => {
+    assert.deepStrictEqual(registration(undefined), ["skip Real download"]);
+    assert.deepStrictEqual(registration("0"), ["skip Real download"]);
+    assert.deepStrictEqual(registration("1"), ["run Real download"]);
+  });
+});

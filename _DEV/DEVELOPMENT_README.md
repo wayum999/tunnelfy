@@ -34,6 +34,7 @@
   - [Adding New Logging Component](#adding-new-logging-component)
   - [Modifying Tunnel Behavior](#modifying-tunnel-behavior)
   - [Changing the Tested cloudflared Version](#changing-the-tested-cloudflared-version)
+  - [The Real Download Job](#the-real-download-job)
 - [Troubleshooting Development](#troubleshooting-development)
   - [Common Issues](#common-issues)
   - [Debugging Tips](#debugging-tips)
@@ -783,7 +784,7 @@ Each Tunnelfy release downloads one cloudflared version that was tried first. Th
 1. Read Cloudflare's release notes for the new version.
 2. Run `npm run cloudflared:update -- <version>`. It downloads all eight builds (about 300 MB) into a temporary folder, compares each with GitHub's digest and the checksum in the release notes, and writes the list only when all of them agree. It runs none of them.
 3. Start a real quick tunnel with the new file. Download the build for your system from Cloudflare's release page, check that its SHA-256 is the one in the new entry (on macOS compare the program unpacked from the archive with `programSha256`), then run `./<file> tunnel --no-autoupdate --url http://localhost:<port>` against a throwaway local page and open the address it prints.
-4. Commit the changed list.
+4. Commit the changed list, then start the [real download job](#the-real-download-job) on that commit.
 
 Running the command for a version that is already listed checks it again and makes it the current one. That is how to go back to an earlier version.
 
@@ -795,6 +796,34 @@ Running the command for a version that is already listed checks it again and mak
 4. Release Tunnelfy: a withdrawal reaches users only with a new release.
 
 **Age check:** Cloudflare supports a cloudflared release for one year. `npm run cloudflared:age` fails when the current version was published more than nine months ago. It runs on pull requests to `main` and in `scripts/merge-to-main-publish.sh`.
+
+### The real download job
+
+`.github/workflows/real-download.yml` tries the real files on `windows-latest` and `macos-latest`. It runs one suite, `src/test/suite/realDownload.test.ts`, with the extension's own service and tunnel manager: download the current version from GitHub, check its checksum, read its version, start a quick tunnel to a local page that serves one fixed line, and stop it.
+
+**To start it,** push the commit to be tried to a branch under `real-download/`:
+
+```bash
+git push origin HEAD:real-download/<name>
+```
+
+Nothing else starts it: not an ordinary push, not a pull request. It needs no secret. Each system's log shows the system, the processor type, the version, the tunnel's address and the result of the stop, and ends with `real-download: PASSED`; without that line the job fails. Delete the branch afterwards with `git push origin --delete real-download/<name>`.
+
+**What it cannot show:**
+
+- how a user's security software, or macOS or Windows protection on a user's own machine, treats the downloaded file;
+- how the dialogs and notifications look, or whether their buttons work;
+- a download through a proxy;
+- that the tunnel's address answers from the internet: the job stops the tunnel once cloudflared has reported it;
+- the builds for other processors than the two runners have.
+
+It can fail for reasons outside the code, such as Cloudflare limiting quick tunnels; the log says which step failed.
+
+The suite can also be run on your own machine, after `npm run compile && npm run compile-tests`. It downloads about 40 MB and opens a public tunnel:
+
+```bash
+TUNNELFY_REAL_DOWNLOAD=1 TUNNELFY_NETWORK_TESTS=1 npx vscode-test --run out/test/test/suite/realDownload.test.js
+```
 
 ## Troubleshooting Development
 

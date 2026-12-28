@@ -51,6 +51,7 @@
   "files": [
     "dist/extension.js",
     "images/icon.png",
+    "images/sidebar.svg",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"
@@ -61,7 +62,7 @@
         {
           "id": "tunnelfy-explorer",
           "title": "Tunnelfy",
-          "icon": "$(cloud)"
+          "icon": "images/sidebar.svg"
         }
       ]
     },

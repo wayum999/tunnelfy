@@ -265,6 +265,11 @@ export class ServiceGenerator {
 #
 # 2. For services on your host machine (default):
 #    Use: http://host.docker.internal:${port}
+#    The extra_hosts entry below makes that name work on Docker Engine for Linux.
+#    On Linux your local server must listen on 0.0.0.0 or on the Docker bridge
+#    address (often 172.17.0.1): one that listens only on 127.0.0.1 cannot be
+#    reached from the container. Listening on 0.0.0.0 also opens the server to
+#    your local network.
 #
 # Adding Docker Networks:
 # --------------------
@@ -284,6 +289,8 @@ services:
   "${tunnelName}":
     image: cloudflare/cloudflared:latest
     command: tunnel --no-autoupdate --url http://host.docker.internal:${port} run
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     env_file:
       - cloudflare.${tunnelName}.env
     restart: unless-stopped

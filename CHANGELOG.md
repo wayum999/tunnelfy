@@ -2,6 +2,14 @@
 
 All notable changes to the "tunnelfy" extension will be documented in this file.
 
+## [0.2.5] - 2026-12-28
+
+- UPDATED: The store listing is now called "Tunnelfy for Cloudflare Tunnel". Inside VS Code it is still Tunnelfy, and installed copies update as usual.
+- UPDATED: New icon in the store and in the activity bar.
+- FIXED: The generated Docker Compose file now reaches your machine on Docker Engine for Linux. Your local server must listen on 0.0.0.0 or the Docker bridge address, not only 127.0.0.1. Generate the file again if you made it with an earlier version.
+- FIXED: The Copy Token messages now say the window must stay open for the token to be cleared from the clipboard.
+- FIXED: The README now gives the right command names and button steps, has one Docker example, and says that Tunnelfy is independent of Cloudflare.
+
 ## [0.2.4] - 2026-12-28
 
 - UPDATED: Added the https://tunnelfy.app website link, and corrected the contact address to info@tunnelfy.app and the README's notes on security and on closing VS Code.

@@ -125,9 +125,9 @@ export class Messages {
 
   // Token Messages
   static readonly TOKEN_COPIED =
-    "Token copied to clipboard (will be cleared in 30 seconds)";
+    "Token copied to clipboard. It will be cleared in 30 seconds if this window stays open.";
   static readonly TOKEN_SECURITY_WARNING =
-    "The tunnel token will be copied to your clipboard and automatically cleared after 30 seconds. " +
+    "The tunnel token will be copied to your clipboard and cleared after 30 seconds if this window stays open. " +
     "Make sure to use it before then.";
   static readonly TOKEN_COPY_CANCELLED = "Token copy cancelled by user";
 

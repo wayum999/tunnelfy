@@ -1,12 +1,12 @@
 {
   "name": "tunnelfy",
-  "displayName": "Tunnelfy",
-  "description": "Manage Cloudflare tunnels from this VS Code extension. Streamline your development workflow by controlling your persistent and quick tunnels without leaving the IDE.",
-  "version": "0.2.4",
+  "displayName": "Tunnelfy for Cloudflare Tunnel",
+  "description": "Share localhost on a public URL with Cloudflare Tunnel. Manage quick tunnels and persistent tunnels in the VS Code sidebar, and generate Docker Compose or systemd files. Not made by Cloudflare.",
+  "version": "0.2.5",
   "publisher": "Willbot",
   "icon": "images/icon.png",
   "galleryBanner": {
-    "color": "#1D4ED8",
+    "color": "#161412",
     "theme": "dark"
   },
   "homepage": "https://tunnelfy.app",
@@ -35,12 +35,21 @@
     "zero trust",
     "localhost",
     "port forwarding",
-    "docker"
+    "docker",
+    "localhost tunnel",
+    "share localhost",
+    "expose localhost",
+    "public url",
+    "webhook",
+    "docker compose",
+    "systemd",
+    "tunneling"
   ],
   "main": "./dist/extension.js",
   "files": [
     "dist/extension.js",
     "images/icon.png",
+    "images/sidebar.svg",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"
@@ -51,7 +60,7 @@
         {
           "id": "tunnelfy-explorer",
           "title": "Tunnelfy",
-          "icon": "$(cloud)"
+          "icon": "images/sidebar.svg"
         }
       ]
     },

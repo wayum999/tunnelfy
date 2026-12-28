@@ -5,6 +5,8 @@ Managing Cloudflare tunnels directly from a VS Code extension has never been eas
 <br />
 <br />
 
+Tunnelfy is an independent open-source project. It is not made by, affiliated with or endorsed by Cloudflare. Cloudflare is a trademark of Cloudflare, Inc.
+
 ![Tunnelfy Cloudflare Overview](images/readme/overview/Tunnelfy_Cloudflare_Overview.gif)
 
 ## Table of Contents
@@ -22,13 +24,11 @@ Managing Cloudflare tunnels directly from a VS Code extension has never been eas
   - [4. Persistent Tunnels](#4-persistent-tunnels)
   - [5. Quick Tunnels](#5-quick-tunnels)
   - [6. Docker Support](#6-docker-support)
-  - [7. System Service Support](#7-system-service-support)
+  - [7. System Service Support](#system-service-support)
 - [Extension Commands](#extension-commands)
   - [Profile Management](#profile-management-1)
   - [Permanent Tunnel Management](#permanent-tunnel-management)
   - [Quick Tunnel Management](#quick-tunnel-management)
-  - [Docker Support](#docker-support)
-  - [System Service Support](#system-service-support)
 - [Troubleshooting](#troubleshooting)
   - [Common Issues](#common-issues)
 - [Security](#security)
@@ -55,12 +55,11 @@ Managing Cloudflare tunnels directly from a VS Code extension has never been eas
 - Start and stop tunnels
 - Manage permanent and quick tunnels
 - Securely access tunnel tokens for configuration
-- View detailed tunnel information
 - Keep a tunnel running outside VS Code with a generated Docker Compose or systemd service
 
 ### Docker Integration
 
-- Generate Docker Compose files for any tunnel with one click
+- Generate Docker Compose files for any tunnel
 - Secure token management through environment files
 - Support for both host and container-based services
 - Easy network configuration for Docker environments
@@ -94,7 +93,7 @@ Managing Cloudflare tunnels directly from a VS Code extension has never been eas
 
 ![Creating Cloudflare Profiles](images/readme/profiles/Tunnelfy_Cloudflare_Profiles.gif)
 
-1. Click the cloud icon in the activity bar
+1. Click the Tunnelfy icon in the activity bar
 2. Click the + button in the Profiles section
 3. Enter a name for your profile
 4. Enter your Cloudflare API key. You can create one by:
@@ -119,10 +118,9 @@ Managing Cloudflare tunnels directly from a VS Code extension has never been eas
 2. Enter a name for your tunnel
 3. Once created, you can:
    - Start and stop the tunnel
-   - View tunnel information and sample configuration setups
-   - Copy the tunnel token
+   - Copy the tunnel token (**Copy Token**)
    - Delete the tunnel
-   - Generate Docker Compose configuration
+   - Generate a Docker Compose or system service setup (**Generate Service**)
 
 ### 5. Quick Tunnels
 
@@ -141,10 +139,10 @@ Managing Cloudflare tunnels directly from a VS Code extension has never been eas
 
 Built-in Docker support for running tunnels in containers:
 
-1. Hover over any tunnel in the Persistent Tunnels view
-2. Click the Docker icon (leftmost button)
-3. Two files will be generated and opened in your editor:
-   - `docker-compose.<tunnel-name>.yml` - The Docker Compose configuration
+1. Click **Generate Service** above the Persistent Tunnels list
+2. Pick a tunnel, enter the port and choose Docker Compose
+3. Tunnelfy writes two files:
+   - `docker-compose.<tunnel-name>.yml` - The Docker Compose configuration, opened in your editor
    - `cloudflare.<tunnel-name>.env` - Contains the secure tunnel token
 
 ### System Service Support
@@ -199,6 +197,8 @@ services:
   your-tunnel:
     image: cloudflare/cloudflared:latest
     command: tunnel --no-autoupdate --url http://host.docker.internal:8080 run
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     env_file:
       - cloudflare.your-tunnel.env
     restart: unless-stopped
@@ -212,10 +212,10 @@ To connect to other Docker services, you can add network configuration as docume
 
 Built-in system service support for running tunnels as system services:
 
-1. Hover over any tunnel in the Persistent Tunnels view
-2. Click the gear icon (rightmost button)
-3. Two files will be generated and opened in your editor:
-   - `cloudflared-<tunnel-name>.service` - The systemd service configuration
+1. Click **Generate Service** above the Persistent Tunnels list
+2. Pick a tunnel, enter the port and choose System Service
+3. Tunnelfy writes two files:
+   - `cloudflared-<tunnel-name>.service` - The systemd service configuration, opened in your editor
    - `cloudflared-<tunnel-name>.env` - Contains the secure tunnel token
 
 ### Using the Generated Files
@@ -307,7 +307,7 @@ Several commands are accessible via the Command Palette (Ctrl+Shift+P / Cmd+Shif
 ### Profile Management
 
 - `Tunnelfy: Create Profile` - Create a new Cloudflare profile with an API key
-- `Tunnelfy: Switch Profile` - Switch between Cloudflare profiles
+- `Tunnelfy: Set Active Profile` - Switch between Cloudflare profiles
 - `Tunnelfy: Delete Profile` - Delete a Cloudflare profile
 
 ### Permanent Tunnel Management
@@ -316,66 +316,16 @@ Several commands are accessible via the Command Palette (Ctrl+Shift+P / Cmd+Shif
 - `Tunnelfy: Refresh Tunnels` - Refresh the list of tunnels
 - `Tunnelfy: Start Tunnel` - Start a tunnel
 - `Tunnelfy: Stop Tunnel` - Stop a tunnel
-- `Tunnelfy: View Tunnel Info` - View detailed information about a tunnel
-- `Tunnelfy: Copy Tunnel Token` - Copy the token of a tunnel
+- `Tunnelfy: Copy Token` - Copy the token of a tunnel
 - `Tunnelfy: Delete Tunnel` - Delete a tunnel
-- `Tunnelfy: Generate Docker Compose` - Generate Docker Compose files for running the tunnel in Docker
+- `Tunnelfy: Generate Docker Compose Service` - Generate Docker Compose files for running the tunnel in Docker
 
 ### Quick Tunnel Management
 
 - `Tunnelfy: Create Quick Tunnel` - Create a new quick tunnel
-- `Tunnelfy: Copy Quick Tunnel URL` - Copy the URL of a quick tunnel
 - `Tunnelfy: Stop Quick Tunnel` - Stop a quick tunnel
 
-## Docker Support
-
-- `Tunnelfy: Generate Docker Compose` - Generate Docker Compose files for running the tunnel as a Docker service
-
-### Generating Docker Compose Files
-
-1. Hover over a tunnel in the Persistent Tunnels view
-2. Click the Docker icon (leftmost button)
-3. A `docker-compose.{tunnel-name}.yml` file will be generated in your workspace
-
-The generated Docker Compose file includes:
-
-- A service running the Cloudflare tunnel with your tunnel token
-- A placeholder service for your application
-- A shared network for communication between services
-
-Example Docker Compose file:
-
-```yaml
-version: "3"
-
-services:
-  my-tunnel:
-    image: cloudflare/cloudflared:latest
-    command: tunnel --no-autoupdate run
-    environment:
-      - TUNNEL_TOKEN=your-tunnel-token
-    restart: unless-stopped
-    networks:
-      - tunnel-net
-
-  app:
-    # Replace this with your application's image and configuration
-    image: your-app-image:latest
-    ports:
-      - "8080:8080"
-    networks:
-      - tunnel-net
-
-networks:
-  tunnel-net:
-    driver: bridge
-```
-
-To use the generated file:
-
-1. Replace `your-app-image:latest` with your actual application image
-2. Add any necessary environment variables or volumes for your app
-3. Run `docker-compose -f docker-compose.{tunnel-name}.yml up -d`
+To copy the URL of a quick tunnel, use the copy button on its row in the Quick Tunnels list.
 
 ## Troubleshooting
 

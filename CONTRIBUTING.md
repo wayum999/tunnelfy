@@ -129,4 +129,4 @@ If you find a security vulnerability, please do NOT open an issue. Email <info@t
 
 ## Questions?
 
-If you have questions, please email <info@tunnelfy.app> or open a GitHub Discussion.
+If you have questions, please email <info@tunnelfy.app>.

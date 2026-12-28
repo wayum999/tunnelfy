@@ -14,9 +14,12 @@ import { OwnedTunnelRecord } from "../../services/cloudflared";
 import { TestMemento, waitForExtensionActivation } from "./testUtils";
 import * as path from "path";
 import { registerTunnelCommands } from "../../commands/tunnelCommands";
+import { registerProfileCommands } from "../../commands/profileCommands";
 import { registerQuickTunnelCommands } from "../../commands/quickTunnelCommands";
 import { QuickTunnelTreeDataProvider } from "../../views/quickTunnelTreeView";
 import { TunnelManager } from "../../services/cloudflared";
+import { CloudflareApiService } from "../../services/cloudflareApi";
+import { ServiceGenerator } from "../../services/serviceGenerator";
 import { TunnelProcessRegistry } from "../../services/cloudflared/TunnelProcessRegistry";
 import { requireCloudflared } from "../../utils/cloudflaredUtils";
 import { Logger } from "../../utils/logger";
@@ -311,6 +314,71 @@ suite("Tunnel commands", () => {
       assert.deepStrictEqual(warnings, [Messages.QUICK_TUNNEL_NOT_OWNED(9)]);
     });
 
+  });
+
+  // From the command to the screen: a step in between that puts the error in a new one, or shows
+  // it as it is, must not bring the secret back. The values are made up.
+  suite("a secret quoted by an error stays off the screen", () => {
+    const ITEM = new TunnelTreeItem("web", "tunnel-id", "stopped", "local", false);
+    let sandbox: sinon.SinonSandbox;
+    let window: FakeWindow;
+    let api: CloudflareApiService;
+    let commands: Record<string, (...args: unknown[]) => Promise<unknown>>;
+
+    setup(() => {
+      sandbox = sinon.createSandbox();
+      window = fakeWindow(sandbox);
+      window.answer = ({ buttons }) => buttons[0];
+      commands = {};
+      sandbox.stub(vscode.commands, "registerCommand").callsFake(((id: string, handler: () => Promise<unknown>) => {
+        commands[id] = handler;
+        return { dispose: () => undefined };
+      }) as never);
+      sandbox
+        .stub(vscode.window, "showInputBox")
+        .callsFake(async (options) => (options?.password ? "SECRET\nkey" : "8080"));
+
+      const context = { subscriptions: [] } as unknown as vscode.ExtensionContext;
+      const profiles = {
+        getActiveProfile: async () => "profile",
+        getProfileAccountId: async () => "0123456789abcdef0123456789abcdef",
+      } as any;
+      api = new CloudflareApiService(context, profiles);
+      const services = new ServiceGenerator({} as any, api);
+      const { logger } = createRecordingLogger();
+      registerTunnelCommands(context, {} as any, api, {} as any, profiles, {} as any, services, logger);
+      registerProfileCommands(context, profiles, {} as any, {} as any);
+    });
+
+    teardown(() => sandbox.restore());
+
+    function assertOneErrorWithoutSecret(): void {
+      assert.strictEqual(window.shown.filter(({ kind }) => kind === "error").length, 1);
+      assert.ok(!JSON.stringify(window.shown).includes("SECRET"), JSON.stringify(window.shown));
+    }
+
+    const tokenCommands: Array<[string, unknown[]]> = [
+      ["tunnelfy.copyToken", [ITEM]],
+      ["tunnelfy.generateService", ["tunnel-id", "web", "docker"]],
+    ];
+    for (const [command, args] of tokenCommands) {
+      test(`${command}, when the answer with the token is not JSON`, async () => {
+        await api.setApiKey("made-up-key");
+        sandbox.stub(globalThis, "fetch").callsFake(
+          async () => new Response('{"result":SECRETTOKEN}', { headers: { "content-type": "application/json" } }),
+        );
+        await assert.rejects(api.getTunnelToken("tunnel-id"), /SECRET/, "the error does not quote it");
+
+        await commands[command](...args);
+        assertOneErrorWithoutSecret();
+      });
+    }
+
+    test("tunnelfy.createProfile, when the API key cannot be sent", async () => {
+      // Refused before anything is sent
+      await commands["tunnelfy.createProfile"]();
+      assertOneErrorWithoutSecret();
+    });
   });
 
   // One error message for one failed start, whichever of the two forms was typed (TUNNEL-109)

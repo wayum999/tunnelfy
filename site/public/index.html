@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tunnelfy: VS Code extension for Cloudflare Tunnel</title>
+  <meta name="description" content="Create, start and stop Cloudflare tunnels from the VS Code sidebar, and generate Docker Compose or systemd files. Free, open source and unofficial.">
+  <link rel="canonical" href="https://tunnelfy.app/">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <meta name="theme-color" content="#070707">
+  <meta name="color-scheme" content="dark">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Tunnelfy">
+  <meta property="og:title" content="Tunnelfy: VS Code extension for Cloudflare Tunnel">
+  <meta property="og:description" content="Create, start and stop Cloudflare tunnels from the VS Code sidebar, and generate Docker Compose or systemd files. Free, open source and unofficial.">
+  <meta property="og:url" content="https://tunnelfy.app/">
+  <meta property="og:image" content="https://tunnelfy.app/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Tunnelfy, a VS Code extension for Cloudflare Tunnel. Free and open source. Not made by Cloudflare.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "Tunnelfy",
+        "description": "Create, start and stop Cloudflare tunnels from the VS Code sidebar, and generate Docker Compose or systemd files. Free, open source and unofficial.",
+        "url": "https://tunnelfy.app/",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Linux, macOS, Windows",
+        "offers": { "@type": "Offer", "price": 0, "priceCurrency": "USD" },
+        "license": "https://github.com/wayum999/tunnelfy/blob/main/LICENSE",
+        "downloadUrl": "https://marketplace.visualstudio.com/items?itemName=Willbot.tunnelfy"
+      },
+      {
+        "@type": "WebSite",
+        "name": "Tunnelfy",
+        "url": "https://tunnelfy.app/"
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="wrap site-header">
+    <a class="wordmark" href="/">Tunnelfy</a>
+    <nav aria-label="Page sections">
+      <a href="#features">Features</a>
+      <a href="#setup">Setup</a>
+      <a href="#security">Tokens</a>
+      <a href="#faq">Questions</a>
+      <a href="https://github.com/wayum999/tunnelfy">GitHub</a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="wrap hero">
+      <h1>Manage Cloudflare tunnels without leaving VS Code</h1>
+      <p class="lead">Tunnelfy is a free, open-source VS Code extension for creating and running Cloudflare tunnels. It is an independent project, not made by Cloudflare.</p>
+      <p class="buttons">
+        <a class="button primary" href="https://marketplace.visualstudio.com/items?itemName=Willbot.tunnelfy">Install from the VS Code Marketplace</a>
+        <a class="button" href="https://open-vsx.org/extension/Willbot/tunnelfy">Get it on Open VSX</a>
+      </p>
+      <figure>
+        <video controls loop muted playsinline preload="none" width="1280" height="710" poster="/assets/quick-tunnel-poster.webp" aria-label="Screen recording of a quick tunnel in Tunnelfy">
+          <source src="/assets/quick-tunnel.mp4" type="video/mp4">
+          <a href="/assets/quick-tunnel.mp4">Download the recording (MP4)</a>
+        </video>
+        <figcaption>The recording shows a quick tunnel being started on port 8080 from the Tunnelfy sidebar, its address copied, and the tunnel stopped. It has no sound.</figcaption>
+      </figure>
+    </section>
+
+    <section class="wrap" id="features">
+      <h2>What you can do from the VS Code sidebar</h2>
+
+      <article>
+        <h3>Switch between Cloudflare profiles</h3>
+        <p>Save a Cloudflare API token and account as a named profile, add as many as you need, and switch between them in the sidebar. The picture shows two profiles, with <code>test1</code> active.</p>
+        <figure class="shot">
+          <img src="/assets/profiles.webp" width="352" height="84" loading="lazy" alt="Profiles list in the Tunnelfy sidebar with two profiles: test1, marked active, and test2">
+        </figure>
+      </article>
+
+      <article>
+        <h3>Create and run permanent tunnels</h3>
+        <p>Create a tunnel, then start it on a local port or URL with a hostname on one of your domains. Tunnelfy creates the DNS record for a new subdomain, and asks before changing an existing one. Each tunnel shows its status, remote-managed and locally-managed tunnels are listed separately, and Stop is offered for tunnels started from that window.</p>
+        <figure class="shot">
+          <picture>
+            <source media="(max-width: 560px)" srcset="/assets/tunnels-narrow.webp" width="360" height="268">
+            <img src="/assets/tunnels.webp" width="498" height="268" loading="lazy" alt="Persistent Tunnels view listing test tunnels in two groups, Remote-Managed Tunnels and Locally-Managed Tunnels">
+          </picture>
+        </figure>
+      </article>
+
+      <article>
+        <h3>Open a Cloudflare quick tunnel to a local port</h3>
+        <p>Give a quick tunnel a port or a URL and copy the temporary <code>trycloudflare.com</code> address it gets. It is a way to expose localhost from VS Code for a short test; Cloudflare says <a href="https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/">quick tunnels</a> are for testing and development. The picture shows one running on port 8080.</p>
+        <figure class="shot">
+          <picture>
+            <source media="(max-width: 760px)" srcset="/assets/quick-row-narrow.webp" width="470" height="56">
+            <img src="/assets/quick-row.webp" width="716" height="76" loading="lazy" alt="Quick Tunnels view with one running tunnel on port 8080, its trycloudflare.com address">
+          </picture>
+        </figure>
+      </article>
+
+      <article>
+        <h3>Generate a Docker Compose file for cloudflared</h3>
+        <p>Click <strong>Generate Service</strong> above the Persistent Tunnels list, pick a tunnel, enter the port and choose Docker Compose. Tunnelfy writes <code>docker-compose.&lt;name&gt;.yml</code> and <code>cloudflare.&lt;name&gt;.env</code>, which holds the tunnel token. For a tunnel named <code>my-app</code> on port 8080 the service is:</p>
+        <pre tabindex="0"><code>services:
+  "my-app":
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate --url http://host.docker.internal:8080 run
+    env_file:
+      - cloudflare.my-app.env
+    restart: unless-stopped</code></pre>
+        <p>This works as is with Docker Desktop. With Docker Engine on Linux, <code>host.docker.internal</code> also needs an <code>extra_hosts</code> entry: <code>host.docker.internal:host-gateway</code>.</p>
+      </article>
+
+      <article>
+        <h3>Run cloudflared as a systemd service</h3>
+        <p>Choose System Service instead and Tunnelfy writes <code>cloudflared-&lt;name&gt;.service</code> and <code>cloudflared-&lt;name&gt;.env</code>. The unit restarts the tunnel if it exits. It runs as a <code>cloudflared</code> user and expects the program at <code>/usr/local/bin/cloudflared</code>, so make sure both exist. Comments at the top of the file list the copy and <code>systemctl</code> commands. Part of the unit:</p>
+        <pre tabindex="0"><code>[Service]
+Type=simple
+User=cloudflared
+Group=cloudflared
+Restart=always
+RestartSec=1
+EnvironmentFile=/etc/cloudflared/cloudflared-my-app.env
+ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate --url http://localhost:8080 run</code></pre>
+      </article>
+    </section>
+
+    <section class="wrap" id="setup">
+      <h2>Set up Tunnelfy in four steps</h2>
+      <p>You need VS Code 1.85 or newer and Cloudflare's <code>cloudflared</code> program. Docker is only needed for the Compose files.</p>
+      <ol class="steps">
+        <li>
+          <h3>Install the extension</h3>
+          <p>Open Extensions in VS Code, search for Tunnelfy and click Install, or use the <a href="https://marketplace.visualstudio.com/items?itemName=Willbot.tunnelfy">Marketplace listing</a>.</p>
+        </li>
+        <li>
+          <h3>Install cloudflared</h3>
+          <p>On macOS:</p>
+          <pre tabindex="0"><code>brew install cloudflare/cloudflare/cloudflared</code></pre>
+          <p>On Windows:</p>
+          <pre tabindex="0"><code>winget install Cloudflare.cloudflared</code></pre>
+          <p>On Linux, download it from the <a href="https://github.com/cloudflare/cloudflared/releases/latest">cloudflared releases page</a> and put it on your <code>PATH</code>.</p>
+        </li>
+        <li>
+          <h3>Create a Cloudflare API token and a profile</h3>
+          <p>In the Cloudflare dashboard go to My Profile, then API Tokens, then Create Token, and give it these permissions:</p>
+          <ul>
+            <li><code>Account: Account Settings: Read</code></li>
+            <li><code>Account: Cloudflare Tunnel: Edit</code></li>
+            <li><code>Zone: DNS: Edit</code></li>
+          </ul>
+          <p>Limiting the token to your own IP address with Client IP Address Filtering is optional but recommended. Then add a profile in the Profiles view: enter a name and the token (the extension calls it an API key) and pick the account.</p>
+        </li>
+        <li>
+          <h3>Start a tunnel</h3>
+          <p>For a temporary address, add a quick tunnel in the Quick Tunnels view and give it a port or URL. For a lasting one, create a tunnel in the Persistent Tunnels view, start it, and choose the domain and subdomain.</p>
+        </li>
+      </ol>
+    </section>
+
+    <section class="wrap" id="security">
+      <h2>Where your tokens are kept</h2>
+      <ul>
+        <li>Your API token is kept in VS Code's secret storage.</li>
+        <li>Tunnel tokens are fetched from Cloudflare when needed and written only to files you ask for. A running tunnel gets its token through an environment variable, not on the command line.</li>
+        <li>Generating a Docker Compose or systemd setup writes the tunnel token to an <code>.env</code> file in your open folder. On Linux and macOS only your user can read it. In a Git repository Tunnelfy offers to add it to <code>.gitignore</code>. With no folder open, the files open unsaved in the editor.</li>
+        <li>Copy Token warns you first, then clears the clipboard after 30 seconds if it still holds the token. Keep the window open until then, because closing or reloading it cancels the clearing.</li>
+      </ul>
+    </section>
+
+    <section class="wrap" id="faq">
+      <h2>Questions about Tunnelfy</h2>
+
+      <h3>Is Tunnelfy free?</h3>
+      <p>Yes. Tunnelfy is free and MIT-licensed. Cloudflare sets <a href="https://www.cloudflare.com/plans/">its own prices and limits</a> for your Cloudflare account.</p>
+
+      <h3>Do I need a Cloudflare account or a domain?</h3>
+      <p>For permanent tunnels you need a Cloudflare account and an API token, and a domain on that account to give the tunnel its own hostname. A quick tunnel needs neither: Cloudflare assigns a temporary trycloudflare.com address.</p>
+
+      <h3>What is the difference between a quick tunnel and a permanent tunnel?</h3>
+      <p>A quick tunnel gives a local port a temporary address that changes each time, and Cloudflare says it is for testing and development. A permanent tunnel is saved in your Cloudflare account, has a name, and can be started again.</p>
+
+      <h3>Do my tunnels keep running when I close VS Code?</h3>
+      <p>No. Tunnels started from a VS Code window stop when that window closes or reloads. To keep one running, generate a Docker Compose or systemd file and run it from there.</p>
+
+      <h3>Which permissions does the Cloudflare API token need?</h3>
+      <p>Account: Account Settings: Read. Account: Cloudflare Tunnel: Edit. Zone: DNS: Edit. Limiting the token to your own IP address is optional but recommended.</p>
+
+      <h3>Do I have to install cloudflared?</h3>
+      <p>Yes. Tunnelfy runs Cloudflare's <code>cloudflared</code> program for you, so it must be installed on Linux, macOS or Windows first. The README has <a href="https://github.com/wayum999/tunnelfy#installing-cloudflare-tunnel-cli-cloudflared">install instructions</a>.</p>
+
+      <h3>How do I run a Cloudflare tunnel with Docker Compose?</h3>
+      <p>Click Generate Service above the Persistent Tunnels list, pick the tunnel, enter the port and choose Docker Compose. Tunnelfy writes a Compose file and a separate <code>.env</code> file holding the tunnel token. Rename the Compose file to <code>docker-compose.yml</code>, run <code>docker compose up -d</code>, and keep the <code>.env</code> file out of git.</p>
+
+      <h3>Is Tunnelfy made by Cloudflare?</h3>
+      <p>No. Tunnelfy is an independent open-source project. It is not affiliated with, endorsed by or sponsored by Cloudflare.</p>
+    </section>
+  </main>
+
+  <footer class="wrap site-footer">
+    <nav aria-label="Project links">
+      <a href="https://github.com/wayum999/tunnelfy">GitHub</a>
+      <a href="https://github.com/wayum999/tunnelfy/issues">Issues</a>
+      <a href="https://github.com/wayum999/tunnelfy/blob/main/CHANGELOG.md">Changelog</a>
+      <a href="https://github.com/wayum999/tunnelfy/blob/main/LICENSE">MIT license</a>
+    </nav>
+    <p>Tunnelfy is not affiliated with Cloudflare. Cloudflare is a trademark of Cloudflare, Inc.</p>
+  </footer>
+</body>
+</html>

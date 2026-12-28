@@ -1,0 +1,3 @@
+# Keep the workers.dev preview address out of search. Never add noindex under /*.
+https://:worker.:subdomain.workers.dev/*
+  X-Robots-Tag: noindex

@@ -449,9 +449,11 @@ function asDownloadError(error: unknown): CloudflaredDownloadError {
     : new CloudflaredDownloadError("other", { code: errorCode(error), cause: error });
 }
 
+/** Logs the kind and the code, and what the file system said where that is what failed. */
 function logFailure(logger: Logger, failure: CloudflaredDownloadError): void {
-  const cause = failure.cause instanceof Error ? `: ${failure.cause.message}` : "";
-  logger.warn(LogComponent.EXTENSION, `${failure.message}${cause}`);
+  const text =
+    failure.kind === "storage" && failure.cause instanceof Error ? `: ${failure.cause.message}` : "";
+  logger.warn(LogComponent.EXTENSION, `${failure.message}${text}`);
 }
 
 let ui: CloudflaredUi | undefined;

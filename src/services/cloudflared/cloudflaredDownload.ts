@@ -48,7 +48,7 @@ export function errorCode(error: unknown): string {
 export class CloudflaredDownloadError extends Error {
   readonly code?: string;
   readonly status?: number;
-  /** What was thrown underneath, for the log. */
+  /** What was thrown underneath. Its text goes nowhere but the log, and there only for `storage`. */
   readonly cause?: unknown;
 
   constructor(

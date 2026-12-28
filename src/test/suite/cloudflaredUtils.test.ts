@@ -305,6 +305,89 @@ suite("cloudflared dialogs", () => {
     });
   });
 
+  suite("the log of a failed download", () => {
+    const FAILURE = "cloudflared download failed: connection (ECONNREFUSED)";
+    const refusal = Object.assign(
+      new Error('Failed to connect to proxies: ["PROXY made-up-user:made-up-word@127.0.0.1:9"]'),
+      { code: "ECONNREFUSED" },
+    );
+    /** What the real logger writes to the Output panel and to its file */
+    let panel: string[];
+    let file: string[];
+
+    setup(() => {
+      panel = [];
+      file = [];
+      sandbox.stub(vscode.window, "createOutputChannel").returns({
+        appendLine: (line: string) => panel.push(line),
+        show: () => {},
+      } as never);
+      logger = new (Logger as unknown as { new (): Logger })();
+      (logger as unknown as { fileStream: object }).fileStream = { write: (line: string) => file.push(line) };
+      fixture = use(
+        new CloudflaredFixture({
+          httpGet: () => ({
+            on: (_event, listener) => setImmediate(() => listener(refusal)),
+            destroy: () => undefined,
+          }),
+        }),
+      );
+    });
+
+    function assertOnlyKindAndCode(): void {
+      for (const lines of [panel, file]) {
+        assert.strictEqual(lines.filter((line) => line.trimEnd().endsWith(FAILURE)).length, 1, lines.join("\n"));
+      }
+      const all = [...panel, ...file, ...window.texts, ...fixture.logged.map((line) => line.message)].join("\n");
+      assert.ok(!/made-up/.test(all), all);
+    }
+
+    test("gives its kind and code", async () => {
+      choose(DOWNLOAD);
+
+      await refused();
+
+      assert.deepStrictEqual(messages(), [OFFER.message, Messages.CLOUDFLARED_ERROR_CONNECTION("ECONNREFUSED")]);
+      assertOnlyKindAndCode();
+    });
+
+    test("gives the kind and code of a failed replacement", async () => {
+      const older = fixture.store(OLDER);
+
+      assert.strictEqual(await require_(), older);
+      await until(() => window.shown.length > 0, "the failure");
+
+      assertOnlyKindAndCode();
+    });
+
+    test("gives the kind and code of a withdrawn copy's failed replacement", async () => {
+      fixture.store(WITHDRAWN);
+
+      await refused();
+
+      assertOnlyKindAndCode();
+    });
+
+    test("gives the kind and code of a failure nothing expected", async () => {
+      sandbox.stub(fixture.service, "download").rejects(refusal);
+      choose(DOWNLOAD);
+
+      await refused();
+
+      assert.ok(panel.some((line) => line.endsWith("cloudflared download failed: other (ECONNREFUSED)")));
+      assert.ok(!/made-up/.test([...panel, ...file, ...window.texts].join("\n")));
+    });
+
+    test("quotes the file system when the storage folder cannot be written", async () => {
+      fs.writeFileSync(fixture.storage, "in the way");
+      choose(DOWNLOAD);
+
+      await refused();
+
+      assert.ok(panel.some((line) => /failed: storage \(ENOTDIR\): ENOTDIR: .*mkdir/.test(line)), panel.join("\n"));
+    });
+  });
+
   suite("stored copies that are not used", () => {
     test("an altered copy is reported, then the offer is made", async () => {
       fixture.store(CURRENT, Buffer.from("something else"));

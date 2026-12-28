@@ -201,6 +201,8 @@ export interface ShownProgress {
 export interface FakeWindow {
   shown: Shown[];
   progress: ShownProgress[];
+  /** Message and progress texts, in the order they appeared */
+  texts: string[];
   /** Addresses opened in the browser */
   opened: string[];
   /** Answers each message that has buttons; the default closes it */
@@ -209,7 +211,7 @@ export interface FakeWindow {
 
 /** Records what the user would see, and answers it. Nothing is drawn or opened. */
 export function fakeWindow(sandbox: sinon.SinonSandbox): FakeWindow {
-  const fake: FakeWindow = { shown: [], progress: [], opened: [], answer: () => undefined };
+  const fake: FakeWindow = { shown: [], progress: [], texts: [], opened: [], answer: () => undefined };
 
   const show = (kind: Shown["kind"]) => async (message: string, ...rest: unknown[]) => {
     const options = typeof rest[0] === "object" ? (rest.shift() as vscode.MessageOptions) : undefined;
@@ -221,6 +223,7 @@ export function fakeWindow(sandbox: sinon.SinonSandbox): FakeWindow {
       buttons: rest as string[],
     };
     fake.shown.push(shown);
+    fake.texts.push(message);
     // A message without buttons is never answered
     return shown.buttons.length || shown.modal ? fake.answer(shown) : undefined;
   };
@@ -255,7 +258,11 @@ export function fakeWindow(sandbox: sinon.SinonSandbox): FakeWindow {
       },
     } as unknown as vscode.CancellationToken;
     try {
-      return await task({ report: (value) => progress.messages.push(value.message ?? "") }, token);
+      const report = (value: { message?: string }) => {
+        progress.messages.push(value.message ?? "");
+        fake.texts.push(value.message ?? "");
+      };
+      return await task({ report }, token);
     } finally {
       progress.done = true;
     }

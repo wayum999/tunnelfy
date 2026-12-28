@@ -31,6 +31,8 @@ class CloudflaredUi {
   /** Shared by every caller that asks while it is open: one dialog, one download, one outcome */
   private pending: Promise<Usable | undefined> | undefined;
   private unreadableWarned = false;
+  /** An older copy is replaced at most once in a window, however that attempt ends */
+  private replacementTried = false;
 
   constructor(
     private readonly service: CloudflaredService,
@@ -72,6 +74,10 @@ class CloudflaredUi {
           if (result.unreadable) {
             this.warnUnreadableOnce(result.unreadable.code);
           }
+          // Only a downloaded copy can be outdated, and it is used while the current one arrives
+          if (result.outdated) {
+            this.replaceInBackground(logger, result.version);
+          }
           logger.debug(LogComponent.EXTENSION, `Using cloudflared ${result.version} at ${result.path}`);
           return { path: result.path, version: result.version, source: result.source };
         case "unusable":
@@ -81,7 +87,8 @@ class CloudflaredUi {
           return undefined;
         case "withdrawn":
           logger.warn(LogComponent.EXTENSION, `cloudflared ${result.version} has been withdrawn`);
-          return undefined;
+          this.reportPassedOver(result.passedOver);
+          return this.replaceWithdrawn(logger, result.version);
         case "missing":
           this.reportPassedOver(result.passedOver);
           return this.offerDownload(logger);
@@ -180,12 +187,62 @@ class CloudflaredUi {
     return this.download(logger, offer.version);
   }
 
-  /** Downloads the current version, for as long as the user asks to try again. */
-  private async download(logger: Logger, version: string): Promise<Usable | undefined> {
+  /**
+   * The only copy is one that must not be run. The user chose the download when they got it, so the
+   * current version is fetched without asking again, before the action goes on.
+   */
+  private async replaceWithdrawn(logger: Logger, old: string): Promise<Usable | undefined> {
+    const offer = this.service.offer;
+    // Without a build for this system there is nothing to fetch, which the offer says
+    return offer ? this.download(logger, offer.version, old) : this.offerDownload(logger);
+  }
+
+  /** Fetches the current version while the older copy stays in use. Never tried twice. */
+  private replaceInBackground(logger: Logger, old: string): void {
+    const offer = this.service.offer;
+    if (this.replacementTried || !offer) {
+      return;
+    }
+    this.replacementTried = true;
+    void this.replace(logger, offer.version, old);
+  }
+
+  private async replace(logger: Logger, version: string, old: string): Promise<void> {
+    try {
+      const copy = await this.downloadWithProgress((percent) =>
+        Messages.CLOUDFLARED_UPDATING(version, percent),
+      );
+      if (!copy || this.service.disposed) {
+        return;
+      }
+      this.showStatus({ ...copy, source: "download" });
+      void vscode.window.showInformationMessage(Messages.CLOUDFLARED_UPDATED(copy.version));
+    } catch (error) {
+      const failure = asDownloadError(error);
+      if (failure.kind === "cancelled") {
+        return;
+      }
+      logFailure(logger, failure);
+      const reason = Messages.CLOUDFLARED_FAILURE_REASON(failure);
+      void vscode.window.showWarningMessage(Messages.CLOUDFLARED_UPDATE_FAILED(version, reason, old));
+    }
+  }
+
+  /**
+   * Downloads the current version before the action goes on, for as long as the user asks to try
+   * again. `withdrawn` is the version it replaces, when that is why it is fetched.
+   */
+  private async download(
+    logger: Logger,
+    version: string,
+    withdrawn?: string,
+  ): Promise<Usable | undefined> {
     for (;;) {
       try {
         const copy = await this.downloadWithProgress((percent) =>
-          Messages.CLOUDFLARED_DOWNLOADING(version, percent),
+          withdrawn
+            ? Messages.CLOUDFLARED_WITHDRAWN_DOWNLOADING(withdrawn, version, percent)
+            : Messages.CLOUDFLARED_DOWNLOADING(version, percent),
         );
         if (!copy) {
           return undefined;
@@ -198,7 +255,10 @@ class CloudflaredUi {
           return undefined;
         }
         logFailure(logger, failure);
-        if (!(await this.reportFailure(failure, version))) {
+        const again = withdrawn
+          ? await this.reportWithdrawnFailure(failure, withdrawn, version)
+          : await this.reportFailure(failure, version);
+        if (!again) {
           return undefined;
         }
       }
@@ -293,6 +353,20 @@ class CloudflaredUi {
       default:
         choice = await error(Messages.CLOUDFLARED_ERROR_OTHER(code), retry, instructions);
     }
+    return this.wantsRetry(choice);
+  }
+
+  private async reportWithdrawnFailure(
+    failure: CloudflaredDownloadError,
+    old: string,
+    version: string,
+  ): Promise<boolean> {
+    const reason = Messages.CLOUDFLARED_FAILURE_REASON(failure);
+    const choice = await vscode.window.showErrorMessage(
+      Messages.CLOUDFLARED_WITHDRAWN_FAILED(old, version, reason),
+      Messages.CLOUDFLARED_RETRY_ACTION,
+      Messages.CLOUDFLARED_INSTALL_ACTION,
+    );
     return this.wantsRetry(choice);
   }
 

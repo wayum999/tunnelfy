@@ -22,7 +22,9 @@ import {
   fakeWindow,
   FakeWindow,
   needsPosix,
+  OLDER,
   program,
+  release,
   until,
 } from "./cloudflaredFixture";
 
@@ -326,6 +328,7 @@ suite("TunnelManager Test Suite", () => {
     let spawn: FakeSpawn;
     let registry: TunnelProcessRegistry;
     let manager: TunnelManager;
+    let kill: ReturnType<typeof createFakeKill>;
 
     setup(function () {
       needsPosix(this);
@@ -333,7 +336,7 @@ suite("TunnelManager Test Suite", () => {
       window = fakeWindow(sandbox);
       fixture = new CloudflaredFixture().install();
       spawn = createFakeSpawn();
-      const kill = createFakeKill(() => spawn.children);
+      kill = createFakeKill(() => spawn.children);
       registry = new TunnelProcessRegistry({
         memento: new TestMemento(),
         logger: mockLogger,
@@ -429,6 +432,38 @@ suite("TunnelManager Test Suite", () => {
 
       const offer = Messages.CLOUDFLARED_OFFER(CURRENT, program(CURRENT).length).message;
       assert.deepStrictEqual(window.shown.map((shown) => shown.message), [offer, offer]);
+    });
+
+    test("a replacement and a withdrawal leave a running tunnel alone", async () => {
+      const older = fixture.store(OLDER);
+      await manager.runTunnel("test-tunnel-id", 8080);
+      const untouched = () => {
+        assert.deepStrictEqual(spawn.children.map((child) => child.command), [older]);
+        assert.deepStrictEqual(kill.calls, [], "a process was signalled");
+        assert.strictEqual(spawn.children[0].exitCode, null);
+        assert.ok(registry.isOwned("test-tunnel-id"), "the tunnel is no longer owned");
+      };
+
+      // The replacement
+      await until(
+        () => window.shown.some((shown) => shown.message === Messages.CLOUDFLARED_UPDATED(CURRENT)),
+        "the replacement",
+      );
+      untouched();
+
+      // A later release withdraws the version the tunnel runs, and it is the only copy left
+      fs.unlinkSync(fixture.storedFile(CURRENT));
+      const later = new CloudflaredFixture({
+        storageDir: fixture.storage,
+        releases: [release(CURRENT), release(OLDER, true)],
+      }).install();
+      try {
+        assert.strictEqual(await requireCloudflared(mockLogger), fixture.storedFile(CURRENT));
+        assert.strictEqual(later.urls.length, 1, "the withdrawn copy was not replaced");
+        untouched();
+      } finally {
+        later.dispose();
+      }
     });
 
     test("a second start during the dialog is refused and records nothing", async () => {

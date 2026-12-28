@@ -18,6 +18,7 @@ import {
   release,
   Shown,
   until,
+  WITHDRAWN,
 } from "./cloudflaredFixture";
 import { createRecordingLogger } from "./fakeProcess";
 
@@ -464,6 +465,175 @@ suite("cloudflared dialogs", () => {
       assert.deepStrictEqual(window.progress, []);
       press();
       await action;
+    });
+  });
+
+  suite("replacing an older copy", () => {
+    let older: string;
+    const updated = Messages.CLOUDFLARED_UPDATED(CURRENT);
+    const failed = (reason: string) => Messages.CLOUDFLARED_UPDATE_FAILED(CURRENT, reason, OLDER);
+    const finished = () => window.progress.length > 0 && window.progress.every((progress) => progress.done);
+
+    setup(() => {
+      older = fixture.store(OLDER);
+    });
+
+    test("uses the old copy at once, and says so when the new one is in place", async () => {
+      fixture.answer = { status: 200, body: program(CURRENT), hold: true };
+
+      assert.strictEqual(await require_(), older);
+
+      await until(() => window.progress[0]?.messages.length === 2, "bytes arriving");
+      assert.strictEqual(window.progress[0].cancellable, true);
+      assert.strictEqual(window.progress[0].messages[0], Messages.CLOUDFLARED_UPDATING(CURRENT, 0));
+      assert.deepStrictEqual(window.shown, [], "asked, or spoke too soon");
+      fixture.release();
+      await until(() => window.shown.length > 0, "the result");
+      assert.deepStrictEqual(messages(), [updated]);
+      assert.strictEqual(fixture.statusBar.tooltip, Messages.CLOUDFLARED_FOUND_DOWNLOADED(CURRENT));
+      assert.strictEqual(await require_(), fixture.storedFile(CURRENT));
+      assert.ok(fs.existsSync(older), "the copy that was in use was removed");
+    });
+
+    test("says why it failed, keeps the old copy and does not try again", async () => {
+      fixture.answer = { status: 404, body: Buffer.alloc(0) };
+
+      assert.strictEqual(await require_(), older);
+      await until(() => window.shown.length > 0, "the failure");
+
+      assert.deepStrictEqual(window.shown, [
+        { kind: "warning", message: failed("the server answered 404"), modal: false, buttons: [] },
+      ]);
+      assert.strictEqual(await require_(), older);
+      assert.strictEqual(await check(), true);
+      assert.strictEqual(fixture.urls.length, 1, "tried again in the same window");
+    });
+
+    test("says nothing when cancelled, and does not try again", async () => {
+      fixture.answer = { status: 200, body: program(CURRENT), hold: true };
+      await require_();
+      await until(() => window.progress[0]?.messages.length === 2, "bytes arriving");
+
+      window.progress[0].cancel();
+      await until(finished, "the download stopping");
+
+      assert.strictEqual(await require_(), older);
+      assert.deepStrictEqual(window.shown, []);
+      assert.strictEqual(fixture.urls.length, 1);
+    });
+
+    test("is not started when the user's own cloudflared is used", async () => {
+      const own = fixture.ownCloudflared();
+
+      assert.strictEqual(await require_(), own);
+
+      assert.deepStrictEqual(fixture.urls, []);
+      assert.deepStrictEqual(window.progress, []);
+    });
+
+    test("is started by the early check too, once for both lookups", async () => {
+      assert.strictEqual(await check(), true);
+      assert.strictEqual(await require_(), older);
+      await until(() => window.shown.length > 0, "the result");
+
+      assert.deepStrictEqual(messages(), [updated]);
+      assert.strictEqual(fixture.urls.length, 1);
+    });
+
+    test("says nothing once the window is closing", async () => {
+      fixture.answer = { status: 200, body: program(CURRENT), hold: true };
+      await require_();
+      await until(() => window.progress[0]?.messages.length === 2, "bytes arriving");
+
+      fixture.service.dispose();
+      await until(finished, "the download stopping");
+
+      assert.deepStrictEqual(window.shown, []);
+    });
+  });
+
+  suite("a withdrawn copy", () => {
+    let withdrawn: string;
+    const downloading = Messages.CLOUDFLARED_WITHDRAWN_DOWNLOADING(WITHDRAWN, CURRENT, 0);
+    const failed = (reason: string) => Messages.CLOUDFLARED_WITHDRAWN_FAILED(WITHDRAWN, CURRENT, reason);
+
+    setup(() => {
+      withdrawn = fixture.store(WITHDRAWN);
+    });
+
+    test("is replaced first, without a question, and the action carries on", async () => {
+      assert.strictEqual(await require_(), fixture.storedFile(CURRENT));
+
+      assert.deepStrictEqual(window.texts, [
+        downloading,
+        Messages.CLOUDFLARED_CHECKING_FILE,
+        Messages.CLOUDFLARED_DOWNLOADED(CURRENT),
+      ]);
+      assert.strictEqual(window.progress[0].cancellable, true);
+      assert.ok(!fixture.runs.includes(withdrawn), "the withdrawn copy was run");
+    });
+
+    test("runs nothing when the download fails, and says why", async () => {
+      fixture.answer = { status: 503, body: Buffer.alloc(0) };
+
+      await refused();
+
+      assert.deepStrictEqual(window.shown, [
+        {
+          kind: "error",
+          message: failed("the server answered 503"),
+          modal: false,
+          buttons: [RETRY, INSTRUCTIONS],
+        },
+      ]);
+      assert.deepStrictEqual(fixture.runs, []);
+    });
+
+    test("is fetched again on Try Again, and by the next action", async () => {
+      fixture.answer = { status: 503, body: Buffer.alloc(0) };
+      choose(RETRY, undefined);
+
+      await refused();
+      assert.strictEqual(fixture.urls.length, 2);
+      fixture.answer = { status: 200, body: program(CURRENT) };
+
+      assert.strictEqual(await require_(), fixture.storedFile(CURRENT));
+      assert.strictEqual(fixture.urls.length, 3);
+    });
+
+    test("runs nothing and says nothing when the download is cancelled", async () => {
+      fixture.answer = { status: 200, body: program(CURRENT), hold: true };
+      const path = require_();
+      await until(() => window.progress[0]?.messages.length === 2, "bytes arriving");
+
+      window.progress[0].cancel();
+
+      await assert.rejects(path, CloudflaredNotFoundError);
+      assert.deepStrictEqual(window.shown, []);
+      assert.deepStrictEqual(fixture.runs, []);
+    });
+
+    test("comes after the warning about an older copy that cannot be read", async () => {
+      fixture.unreadable.add(fixture.store(OLDER));
+
+      await require_();
+
+      assert.deepStrictEqual(window.texts.slice(0, 2), [
+        Messages.CLOUDFLARED_COPY_UNREADABLE("EACCES"),
+        downloading,
+      ]);
+    });
+
+    test("comes after the warning about an older copy that would not run", async () => {
+      fixture.store(OLDER);
+      fixture.failures.set(OLDER, "ENOEXEC");
+
+      await require_();
+
+      assert.deepStrictEqual(window.texts.slice(0, 2), [
+        Messages.CLOUDFLARED_COPY_WOULD_NOT_RUN(OLDER, "ENOEXEC"),
+        downloading,
+      ]);
     });
   });
 

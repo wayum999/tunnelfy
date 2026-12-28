@@ -2,13 +2,14 @@
   "name": "tunnelfy",
   "displayName": "Tunnelfy",
   "description": "Manage Cloudflare tunnels from this VS Code extension. Streamline your development workflow by controlling your persistent and quick tunnels without leaving the IDE.",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "publisher": "Willbot",
   "icon": "images/icon.png",
   "galleryBanner": {
     "color": "#1D4ED8",
     "theme": "dark"
   },
+  "homepage": "https://tunnelfy.app",
   "repository": {
     "type": "git",
     "url": "https://github.com/wayum999/tunnelfy.git"

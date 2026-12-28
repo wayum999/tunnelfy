@@ -4,7 +4,7 @@ First off, thank you for considering contributing to Tunnelfy! It's people like 
 
 ## Code of Conduct
 
-This project and everyone participating in it is governed by our [Code of Conduct](CODE_OF_CONDUCT.md). By participating, you are expected to uphold this code. Please report unacceptable behavior to <info@tunnelfy.com>.
+This project and everyone participating in it is governed by our [Code of Conduct](CODE_OF_CONDUCT.md). By participating, you are expected to uphold this code. Please report unacceptable behavior to <info@tunnelfy.app>.
 
 ## How Can I Contribute?
 
@@ -117,7 +117,7 @@ Enhancement suggestions are tracked as GitHub issues. When creating an enhanceme
 
 ### Security Vulnerabilities
 
-If you find a security vulnerability, please do NOT open an issue. Email <info@tunnelfy.com> instead.
+If you find a security vulnerability, please do NOT open an issue. Email <info@tunnelfy.app> instead.
 
 ### Issue and Pull Request Labels
 
@@ -129,4 +129,4 @@ If you find a security vulnerability, please do NOT open an issue. Email <info@t
 
 ## Questions?
 
-If you have questions, please email <info@tunnelfy.com> or open a GitHub Discussion.
+If you have questions, please email <info@tunnelfy.app> or open a GitHub Discussion.

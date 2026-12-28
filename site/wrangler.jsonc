@@ -1,0 +1,14 @@
+// tunnelfy.app: static assets from public/. A small Worker (worker.js) answers
+// byte-range requests for the video; every other path is a plain static asset.
+// https://developers.cloudflare.com/workers/static-assets/
+{
+  "name": "tunnelfy-website",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-28",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "404-page",
+    "run_worker_first": ["/assets/quick-tunnel.mp4"]
+  }
+}

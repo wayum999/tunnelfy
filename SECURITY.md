@@ -17,7 +17,7 @@ Use this section to inform people about which versions of your project are curre
 To report a security vulnerability, please follow these steps:
 
 1. **DO NOT** disclose the vulnerability publicly
-2. Send details of the vulnerability to [info@tunnelfy.com]
+2. Send details of the vulnerability to [info@tunnelfy.app]
 3. You should receive a response within 48 hours
 4. If the vulnerability is accepted:
    - We will work on a fix

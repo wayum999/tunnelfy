@@ -56,7 +56,7 @@ Managing Cloudflare tunnels directly from a VS Code extension has never been eas
 - Manage permanent and quick tunnels
 - Securely access tunnel tokens for configuration
 - View detailed tunnel information
-- Run tunnels with persistent background operation
+- Keep a tunnel running outside VS Code with a generated Docker Compose or systemd service
 
 ### Docker Integration
 
@@ -87,8 +87,6 @@ Managing Cloudflare tunnels directly from a VS Code extension has never been eas
 4. Click Install
 
 ### 2. Install Cloudflare Tunnel CLI (`cloudflared`)
-
-![Creating a Cloudflare API Token](images/readme/installation/Cloudflare_Token.gif)
 
 1. Follow the instructions in the [Installing Cloudflare Tunnel CLI (`cloudflared`)](#installing-cloudflare-tunnel-cli-cloudflared) section
 
@@ -420,18 +418,16 @@ To use the generated file:
    - Check the extension logs in the Output panel
    - Verify cloudflared installation and permissions
 
-7. **Persistent Tunnel Disappears When Extension is Closed**
-   - This is expected behavior. The tunnel will remain running in the background.
-   - For persistent tunnel setups:
-     1. use the `Tunnelfy: Generate Docker Compose` command to create a Docker Compose file for your tunnel.
-     2. use a system service (systemd, etc) to start the tunnel on boot (File generation in future updates).
+7. **Persistent Tunnel Stops When VS Code is Closed**
+   - This is expected behavior. Tunnels started from a VS Code window stop when that window closes or reloads.
+   - To keep a tunnel running, click **Generate Service** in the Persistent Tunnels view, choose Docker Compose or System Service, and run the tunnel from the generated files.
 
 ## Security
 
 - API keys are stored securely using VS Code's built-in secret storage
 - Keys are never displayed after initial entry
 - Each profile maintains its own isolated API key
-- No sensitive data is stored in plain text
+- Tunnel tokens are fetched when needed; a generated `.env` file holds one in plain text, so keep it out of git
 
 ## Contributing
 
@@ -495,7 +491,7 @@ If you encounter any issues or have suggestions, please:
 1. Check the [Troubleshooting](#troubleshooting) section
 2. View the extension logs
 3. Open an issue on GitHub
-4. Email <info@tunnelfy.com> if all else fails (response time will be slow)
+4. Email <info@tunnelfy.app> if all else fails (response time will be slow)
 
 ---
 

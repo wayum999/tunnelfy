@@ -2,6 +2,10 @@
 
 All notable changes to the "tunnelfy" extension will be documented in this file.
 
+## [0.2.4] - 2026-12-28
+
+- UPDATED: Added the https://tunnelfy.app website link, and corrected the contact address to info@tunnelfy.app and the README's notes on security and on closing VS Code.
+
 ## [0.2.3] - 2026-09-30
 
 - FIXED: Tunnel names containing a period (e.g. app.example.com) are accepted again.

@@ -309,7 +309,7 @@ suite("TunnelManager Test Suite", () => {
       "http://localhost:8080",
       "fake-token-value",
     );
-    assert.deepStrictEqual(args, ["tunnel", "--url", "http://localhost:8080", "run"]);
+    assert.deepStrictEqual(args, ["tunnel", "--no-autoupdate", "--url", "http://localhost:8080", "run"]);
     assert.ok(!args.some((arg) => arg.includes("fake-token-value")));
     assert.strictEqual(env.TUNNEL_TOKEN, "fake-token-value");
     assert.strictEqual(env.PATH, process.env.PATH, "parent environment not inherited");

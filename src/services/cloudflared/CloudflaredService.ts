@@ -654,20 +654,25 @@ export class CloudflaredService {
   }
 
   /**
-   * True when the file is really inside Tunnelfy's storage, where nothing may be run unchecked.
-   * A file that cannot be resolved is treated the same way.
+   * True when nothing may be run from here unchecked: the file is really inside Tunnelfy's
+   * storage, or the path to it stands there (a link in storage that points outside). A file that
+   * cannot be resolved is treated the same way.
    */
   private async leadsIntoStorage(candidate: string): Promise<boolean> {
-    let file: string;
-    let storage: string;
+    let places: string[];
+    let storage: string[];
     try {
-      file = await fs.promises.realpath(candidate);
+      places = [
+        path.resolve(candidate),
+        await fs.promises.realpath(candidate),
+        await fs.promises.realpath(path.dirname(candidate)),
+      ];
     } catch (error) {
       this.warn(`Skipping ${candidate}: it could not be resolved (${errorCode(error)})`);
       return true;
     }
     try {
-      storage = await fs.promises.realpath(this.storageDir);
+      storage = [path.resolve(this.storageDir), await fs.promises.realpath(this.storageDir)];
     } catch (error) {
       const code = errorCode(error);
       if (code === "ENOENT" || code === "ENOTDIR") {
@@ -678,10 +683,14 @@ export class CloudflaredService {
       return true;
     }
     if (this.platform === "darwin" || this.platform === "win32") {
-      file = file.toLowerCase();
-      storage = storage.toLowerCase();
+      places = places.map((place) => place.toLowerCase());
+      storage = storage.map((place) => place.toLowerCase());
     }
-    return file === storage || file.startsWith(storage.endsWith(path.sep) ? storage : storage + path.sep);
+    return places.some((place) =>
+      storage.some(
+        (root) => place === root || place.startsWith(root.endsWith(path.sep) ? root : root + path.sep),
+      ),
+    );
   }
 
   /** Runs `<file> --version` without a shell. Never throws. */

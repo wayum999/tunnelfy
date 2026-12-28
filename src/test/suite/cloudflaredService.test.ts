@@ -390,8 +390,9 @@ function hashingExecFile(releases: CloudflaredRelease[], system: () => string): 
     calls.push(file);
     checkOptions.push(options);
     const real = fs.realpathSync(file);
-    const [area, version] = path.relative(storage, real).split(path.sep);
-    if (area === "cloudflared") {
+    const inStorage = [file, real].find((at) => at.startsWith(storage + path.sep));
+    const version = inStorage ? path.relative(storage, inStorage).split(path.sep)[1] : "";
+    if (inStorage) {
       const listed = releases.find((entry) => entry.version === version);
       const matches = listed?.builds[system()]?.programSha256 === sha256(fs.readFileSync(real));
       if (!listed || listed.withdrawn || !matches || real !== file) {
@@ -681,6 +682,19 @@ suite("an unchecked file is never run", () => {
       { kind: "withdrawn", version: WITHDRAWN, discarded: true },
       { ...onPath(...entries), knownFolders: [path.dirname(withdrawn)] },
     );
+
+    assert.deepStrictEqual(calls, []);
+  });
+
+  test("a link standing inside the storage folder is never run as the user's own", async () => {
+    const outside = write(path.join(folder("outside"), "cloudflared"), "not from the list");
+    const inPlace = link(outside, storedFile(CURRENT));
+    // Reached through the folder itself, through a link to it, and through a linked folder in storage
+    link(path.dirname(inPlace), path.join(sandbox, "alias"));
+    link(path.dirname(outside), path.join(storage, "linked"));
+    const entries = [path.dirname(inPlace), path.join(sandbox, "alias"), path.join(storage, "linked")];
+
+    await assertFinds({ kind: "missing", build: "linux-x64", discarded: false }, onPath(...entries));
 
     assert.deepStrictEqual(calls, []);
   });

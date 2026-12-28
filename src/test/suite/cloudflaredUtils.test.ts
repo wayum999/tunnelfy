@@ -16,7 +16,6 @@ import {
   OLDER,
   program,
   release,
-  Shown,
   until,
   WITHDRAWN,
 } from "./cloudflaredFixture";
@@ -240,7 +239,6 @@ suite("cloudflared dialogs", () => {
     const failures: Array<{
       kind: CloudflaredDownloadErrorKind;
       details?: { code?: string; status?: number };
-      severity?: Shown["kind"];
       text: (storage: string) => string;
       retry?: boolean;
     }> = [
@@ -258,11 +256,11 @@ suite("cloudflared dialogs", () => {
       { kind: "storage", text: (folder) => Messages.CLOUDFLARED_ERROR_STORAGE(folder, "unknown error") },
       { kind: "cannot-run", text: () => Messages.CLOUDFLARED_ERROR_CANNOT_RUN(CURRENT, "unknown error") },
       { kind: "store-failed", text: () => Messages.CLOUDFLARED_ERROR_STORE_FAILED("unknown error") },
-      { kind: "unreadable", text: () => Messages.CLOUDFLARED_COPY_UNREADABLE("unknown error"), severity: "warning" },
+      { kind: "unreadable", text: () => Messages.CLOUDFLARED_COPY_UNREADABLE("unknown error") },
       { kind: "other", text: () => Messages.CLOUDFLARED_ERROR_OTHER("unknown error") },
     ];
 
-    for (const { kind, details, severity = "error", text, retry = true } of failures) {
+    for (const { kind, details, text, retry = true } of failures) {
       test(`${kind}${details?.code ? ` (${details.code})` : ""} is explained, with what can help`, async () => {
         const download = sandbox
           .stub(fixture.service, "download")
@@ -272,7 +270,7 @@ suite("cloudflared dialogs", () => {
         await refused();
 
         const buttons = retry ? [RETRY, INSTRUCTIONS] : [INSTRUCTIONS];
-        const failure = { kind: severity, message: text(fixture.storage), modal: false, buttons };
+        const failure = { kind: "error", message: text(fixture.storage), modal: false, buttons };
         assert.deepStrictEqual(window.shown.slice(1), retry ? [failure, failure] : [failure]);
         assert.ok(!/undefined/.test(failure.message), failure.message);
         assert.strictEqual(download.callCount, retry ? 2 : 1, "Try Again did not try again");
@@ -403,7 +401,13 @@ suite("cloudflared dialogs", () => {
 
       await refused();
 
-      assert.deepStrictEqual(messages(), [Messages.CLOUDFLARED_COPY_UNREADABLE("EACCES"), OFFER.message]);
+      assert.deepStrictEqual(window.shown[0], {
+        kind: "warning",
+        message: Messages.CLOUDFLARED_COPY_UNREADABLE("EACCES"),
+        modal: false,
+        buttons: [],
+      });
+      assert.deepStrictEqual(messages().slice(1), [OFFER.message]);
     });
 
     test("an older copy that would not run is reported before the offer", async () => {
@@ -437,13 +441,13 @@ suite("cloudflared dialogs", () => {
       await refused();
       await refused();
 
-      const warning = {
-        kind: "warning",
+      const failure = {
+        kind: "error",
         message: Messages.CLOUDFLARED_COPY_UNREADABLE("EACCES"),
         modal: false,
         buttons: [RETRY, INSTRUCTIONS],
       };
-      assert.deepStrictEqual(window.shown, [warning, warning]);
+      assert.deepStrictEqual(window.shown, [failure, failure]);
       assert.deepStrictEqual(fixture.urls, []);
     });
 
@@ -546,6 +550,47 @@ suite("cloudflared dialogs", () => {
       assert.strictEqual(await later, stored());
       open[0]();
       await assert.rejects(first.path, CloudflaredNotFoundError);
+    });
+
+    /** What the status bar says while the one failure message is open */
+    async function assertNotInstalledAtOnce(): Promise<void> {
+      const first = refused();
+      await until(() => open.length === 1, "the failure");
+      await settle();
+
+      assert.strictEqual(fixture.statusBar.tooltip, Messages.CLOUDFLARED_NOT_INSTALLED);
+      assert.strictEqual(fixture.statusBar.command, "tunnelfy.showCloudflaredInstallInstructions");
+      open[0]();
+      await first;
+      assert.strictEqual(fixture.statusBar.tooltip, Messages.CLOUDFLARED_NOT_INSTALLED);
+    }
+
+    test("already shows in the status bar, for a failed download", async () => {
+      fixture.answer = { status: 503, body: Buffer.alloc(0) };
+      leaveFailuresOpen(DOWNLOAD);
+
+      await assertNotInstalledAtOnce();
+    });
+
+    test("already shows in the status bar, for a withdrawn copy that could not be replaced", async () => {
+      fixture.store(WITHDRAWN);
+      fixture.answer = { status: 503, body: Buffer.alloc(0) };
+      leaveFailuresOpen();
+
+      await assertNotInstalledAtOnce();
+    });
+
+    test("already shows in the status bar, for a copy that cannot be read or will not run", async () => {
+      const stored = fixture.store(CURRENT);
+      fixture.unreadable.add(stored);
+      leaveFailuresOpen();
+      await assertNotInstalledAtOnce();
+
+      fixture = use(new CloudflaredFixture());
+      fixture.store(CURRENT);
+      fixture.failures.set(CURRENT, "EACCES");
+      leaveFailuresOpen();
+      await assertNotInstalledAtOnce();
     });
 
     test("closed late leaves the status bar with what a later action found", async () => {
@@ -743,6 +788,17 @@ suite("cloudflared dialogs", () => {
       assert.strictEqual(await require_(), older);
       assert.strictEqual(await check(), true);
       assert.strictEqual(fixture.urls.length, 1, "tried again in the same window");
+    });
+
+    test("leaves the status bar with the old copy when it fails", async () => {
+      fixture.answer = { status: 404, body: Buffer.alloc(0) };
+
+      await require_();
+      await until(() => window.shown.length > 0, "the failure");
+      await new Promise((resolve) => setImmediate(resolve));
+
+      assert.strictEqual(fixture.statusBar.tooltip, Messages.CLOUDFLARED_FOUND_DOWNLOADED(OLDER));
+      assert.strictEqual(fixture.statusBar.command, undefined);
     });
 
     test("says nothing when cancelled, and does not try again", async () => {

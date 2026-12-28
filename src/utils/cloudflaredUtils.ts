@@ -84,10 +84,7 @@ class CloudflaredUi {
   private async resolve(logger: Logger, action: Action): Promise<Usable | undefined> {
     try {
       const usable = await this.lookUpAndOffer(logger, action);
-      // An old message answered late says nothing about what a later action has found
-      if (action.turn === this.turns) {
-        this.showStatus(usable);
-      }
+      this.showOutcome(action, usable);
       return usable;
     } catch (error) {
       // A disposed service rejects: the window is closing and there is nobody to tell
@@ -177,9 +174,9 @@ class CloudflaredUi {
   ): Thenable<string | undefined> {
     const buttons = [Messages.CLOUDFLARED_RETRY_ACTION, Messages.CLOUDFLARED_INSTALL_ACTION];
     if (result.reason === "unreadable") {
-      // It is why the action ends, so it is said every time
+      // It is why the action ends, so it is said every time, and as an error, which stays on screen
       this.unreadableWarned = true;
-      return vscode.window.showWarningMessage(
+      return vscode.window.showErrorMessage(
         Messages.CLOUDFLARED_COPY_UNREADABLE(result.code),
         ...buttons,
       );
@@ -384,11 +381,7 @@ class CloudflaredUi {
         return error(Messages.CLOUDFLARED_ERROR_STORE_FAILED(code), retry, instructions);
       case "unreadable":
         this.unreadableWarned = true;
-        return vscode.window.showWarningMessage(
-          Messages.CLOUDFLARED_COPY_UNREADABLE(code),
-          retry,
-          instructions,
-        );
+        return error(Messages.CLOUDFLARED_COPY_UNREADABLE(code), retry, instructions);
       default:
         return error(Messages.CLOUDFLARED_ERROR_OTHER(code), retry, instructions);
     }
@@ -408,15 +401,16 @@ class CloudflaredUi {
   }
 
   /**
-   * Waits for the answer to a failure message, which may never come: VS Code puts some of these
-   * out of sight. The action steps aside meanwhile, so that a later one looks for itself. After
-   * Try Again it is "again" for this action to try once more, or the action that is at work by
-   * then, whose outcome this one shares.
+   * Waits for the answer to a failure message, which may never come. The status bar says at once
+   * that there is no cloudflared to use, and the action steps aside, so that a later one looks for
+   * itself. After Try Again it is "again" for this action to try once more, or the action that is
+   * at work by then, whose outcome this one shares.
    */
   private async afterFailure(
     action: Action,
     answer: Thenable<string | undefined>,
   ): Promise<Action | "again" | undefined> {
+    this.showOutcome(action, undefined);
     this.stepAside(action);
     const choice = await answer;
     if (choice === Messages.CLOUDFLARED_INSTALL_ACTION) {
@@ -434,6 +428,13 @@ class CloudflaredUi {
 
   private async openInstructions(): Promise<void> {
     await vscode.env.openExternal(vscode.Uri.parse(Messages.CLOUDFLARED_INSTALL_DOCS));
+  }
+
+  /** Sets the status bar, unless a later action has set to work: what that one found counts. */
+  private showOutcome(action: Action, usable: Usable | undefined): void {
+    if (action.turn === this.turns) {
+      this.showStatus(usable);
+    }
   }
 
   private showStatus(usable: Usable | undefined): void {

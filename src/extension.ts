@@ -29,7 +29,7 @@ import { Messages } from './utils/messages';
 import { SystemServiceGenerator } from './services/systemServiceGenerator';
 import { ServiceGenerator } from './services/serviceGenerator';
 import { CloudflaredService } from './services/cloudflared/CloudflaredService';
-import { checkAndPromptCloudflared, initCloudflaredUi } from './utils/cloudflaredUtils';
+import { checkAndPromptCloudflared, initCloudflaredUi, requireCloudflared } from './utils/cloudflaredUtils';
 
 let cloudflaredStatusBarItem: vscode.StatusBarItem;
 let tunnelManager: TunnelManager | undefined;
@@ -68,7 +68,9 @@ export async function activate(context: vscode.ExtensionContext) {
         const profileManager = new ProfileManager(context);
         const apiService = new CloudflareApiService(context, profileManager);
         const tokenAuditService = new TokenAuditService(context);
-        const manager = new TunnelManager(context, logger, apiService, profileManager);
+        const manager = new TunnelManager(context, logger, apiService, profileManager, undefined, {
+            locate: () => requireCloudflared(logger),
+        });
         tunnelManager = manager;
         const serviceGenerator = new ServiceGenerator(manager, apiService);
 

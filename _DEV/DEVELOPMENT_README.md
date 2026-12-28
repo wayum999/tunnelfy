@@ -788,7 +788,7 @@ Each Tunnelfy release downloads one cloudflared version that was tried first. Th
 
 Running the command for a version that is already listed checks it again and makes it the current one. That is how to go back to an earlier version. Its files, sizes, checksums and publication date must be exactly those in the list.
 
-If the command says that one of them differs, Cloudflare's release is no longer the one that was tried, and the list stays as it was. Do not work around it, for example by editing or removing the entry. Compare with Cloudflare's own announcement first, and use another version if in doubt.
+If the command says that one of them differs, Cloudflare's release is no longer the one that was tried, and the list stays as it was. Do not work around it, for example by editing or removing the entry. Compare with Cloudflare's own announcement first, and use another version if in doubt. A message saying that a version `is listed with no build for` a system is different: that system was added to the command after that version was listed, and it does not mean that Cloudflare changed its release.
 
 **To withdraw a version that is unsafe:**
 
@@ -801,7 +801,7 @@ If the command says that one of them differs, Cloudflare's release is no longer 
 
 ### The real download job
 
-`.github/workflows/real-download.yml` tries the real files on `windows-latest` and `macos-latest`. It runs one suite, `src/test/suite/realDownload.test.ts`, with the extension's own service and tunnel manager: download the current version from GitHub, check its checksum, read its version, start a quick tunnel to a local page that serves one fixed line, and stop it.
+`.github/workflows/real-download.yml` tries the real files on `windows-latest` and `macos-latest`. It runs one suite, `src/test/suite/realDownload.test.ts`, with the extension's own service and tunnel manager: download the current version from GitHub, check its checksum, read its version, start a quick tunnel to a local page that serves one fixed line, and stop it. On macOS the job, like `npm test` there, uses VS Code 1.101.2, because the pinned `@vscode/test-electron` cannot start VS Code 1.110 or later on a Mac (see `.vscode-test.mjs`).
 
 **To start it,** push the commit to be tried to a branch under `real-download/`:
 

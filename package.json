@@ -1,6 +1,6 @@
 {
   "name": "tunnelfy",
-  "displayName": "Tunnelfy",
+  "displayName": "Tunnelfy for Cloudflare Tunnel",
   "description": "Manage Cloudflare tunnels from this VS Code extension. Streamline your development workflow by controlling your persistent and quick tunnels without leaving the IDE.",
   "version": "0.2.4",
   "publisher": "Willbot",
@@ -35,7 +35,17 @@
     "zero trust",
     "localhost",
     "port forwarding",
-    "docker"
+    "docker",
+    "localhost tunnel",
+    "share localhost",
+    "expose localhost",
+    "webhook",
+    "dev tunnel",
+    "reverse proxy",
+    "public url",
+    "docker compose",
+    "systemd",
+    "https"
   ],
   "main": "./dist/extension.js",
   "files": [

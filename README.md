@@ -5,6 +5,8 @@ Managing Cloudflare tunnels directly from a VS Code extension has never been eas
 <br />
 <br />
 
+Tunnelfy is an independent open-source project. It is not made by, affiliated with or endorsed by Cloudflare. Cloudflare is a trademark of Cloudflare, Inc.
+
 ![Tunnelfy Cloudflare Overview](images/readme/overview/Tunnelfy_Cloudflare_Overview.gif)
 
 ## Table of Contents

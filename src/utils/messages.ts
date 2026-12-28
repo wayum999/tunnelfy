@@ -136,6 +136,14 @@ export class Messages {
       `Cloudflare publishes no cloudflared for ${system}, so Tunnelfy cannot download it. ` +
       "Install cloudflared yourself, then try again.",
   });
+  /** How the dialog names a system Cloudflare publishes nothing for. */
+  static readonly CLOUDFLARED_SYSTEM_NAME = (platform: string, arch: string): string => {
+    if (platform === "win32" && arch === "arm64") {
+      return "Windows on ARM";
+    }
+    const known: Partial<Record<string, string>> = { linux: "Linux", darwin: "macOS" };
+    return known[platform] ? `${known[platform]} on ${arch}` : `${platform} ${arch}`;
+  };
   static readonly CLOUDFLARED_DOWNLOAD_ACTION = "Download";
   static readonly CLOUDFLARED_RETRY_ACTION = "Try Again";
 

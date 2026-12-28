@@ -133,10 +133,12 @@ export function defaultKnownFolders(platform: NodeJS.Platform, env: NodeJS.Proce
 }
 
 export class CloudflaredService {
-  private readonly storageDir: string;
+  /** Tunnelfy's global storage folder, for the messages that name it */
+  readonly storageDir: string;
+  /** The system the builds are chosen for */
+  readonly platform: NodeJS.Platform;
+  readonly arch: string;
   private readonly logger: Pick<Logger, "info" | "warn">;
-  private readonly platform: NodeJS.Platform;
-  private readonly arch: string;
   private readonly env: NodeJS.ProcessEnv;
   private readonly knownFolders: string[];
   private readonly releases: CloudflaredRelease[];
@@ -165,6 +167,18 @@ export class CloudflaredService {
     this.rename = options.rename ?? fs.promises.rename;
     this.wait = options.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.now = options.now ?? Date.now;
+  }
+
+  /** What a download would fetch here; undefined when the current release has no build for this system. */
+  get offer(): { version: string; bytes: number } | undefined {
+    const release = this.releases[0];
+    const build = release?.builds[this.systemKey()];
+    return build && { version: release.version, bytes: build.size };
+  }
+
+  /** True once `dispose` has been called: the window is closing and nothing may be started. */
+  get disposed(): boolean {
+    return this.lifetime.signal.aborted;
   }
 
   /** The user's own cloudflared, else a downloaded copy that has just been checked. */

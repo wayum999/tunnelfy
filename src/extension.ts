@@ -28,7 +28,8 @@ import { registerQuickTunnelCommands } from './commands/quickTunnelCommands';
 import { Messages } from './utils/messages';
 import { SystemServiceGenerator } from './services/systemServiceGenerator';
 import { ServiceGenerator } from './services/serviceGenerator';
-import { checkAndPromptCloudflared, setCloudflaredStatusBarItem } from './utils/cloudflaredUtils';
+import { CloudflaredService } from './services/cloudflared/CloudflaredService';
+import { checkAndPromptCloudflared, initCloudflaredUi } from './utils/cloudflaredUtils';
 
 let cloudflaredStatusBarItem: vscode.StatusBarItem;
 let tunnelManager: TunnelManager | undefined;
@@ -58,10 +59,12 @@ export async function activate(context: vscode.ExtensionContext) {
         100
     );
     context.subscriptions.push(cloudflaredStatusBarItem);
-    setCloudflaredStatusBarItem(cloudflaredStatusBarItem);
 
     try {
         // Initialize core services
+        // Building the service and its dialogs looks for nothing: that waits for an action
+        const cloudflared = new CloudflaredService({ storageDir: context.globalStorageUri.fsPath, logger });
+        initCloudflaredUi(cloudflared, cloudflaredStatusBarItem);
         const profileManager = new ProfileManager(context);
         const apiService = new CloudflareApiService(context, profileManager);
         const tokenAuditService = new TokenAuditService(context);

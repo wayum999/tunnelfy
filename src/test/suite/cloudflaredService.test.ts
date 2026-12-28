@@ -1307,6 +1307,17 @@ suite("cloudflared service: old copies and dispose", () => {
     assert.deepStrictEqual(versions(), [OLDEST, CURRENT]);
   });
 
+  test("offers the current version's build, and says once it is disposed", () => {
+    const copies = checking();
+    assert.deepStrictEqual(copies.offer, { version: CURRENT, bytes: asset(CURRENT).length });
+    assert.strictEqual(checking({ arch: "mips" }).offer, undefined);
+    assert.strictEqual(copies.disposed, false);
+
+    copies.dispose();
+
+    assert.strictEqual(copies.disposed, true);
+  });
+
   test("rejects find and download after dispose, and runs nothing", async () => {
     store(CURRENT);
     const service = downloading();

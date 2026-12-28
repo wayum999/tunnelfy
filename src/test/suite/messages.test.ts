@@ -216,6 +216,13 @@ suite('Messages Test Suite', () => {
     assert.strictEqual(Messages.CLOUDFLARED_INSTALL_ACTION, 'Installation Instructions');
   });
 
+  test('the system without a build is named in words', () => {
+    assert.strictEqual(Messages.CLOUDFLARED_SYSTEM_NAME('win32', 'arm64'), 'Windows on ARM');
+    assert.strictEqual(Messages.CLOUDFLARED_SYSTEM_NAME('linux', 'ppc64'), 'Linux on ppc64');
+    assert.strictEqual(Messages.CLOUDFLARED_SYSTEM_NAME('darwin', 'ia32'), 'macOS on ia32');
+    assert.strictEqual(Messages.CLOUDFLARED_SYSTEM_NAME('freebsd', 'x64'), 'freebsd x64');
+  });
+
   test('cloudflared messages that take values put them where the table does', () => {
     const cases: [string, string][] = [
       [Messages.CLOUDFLARED_DOWNLOADING('2.0', 7), 'Downloading cloudflared 2.0 — 7%'],

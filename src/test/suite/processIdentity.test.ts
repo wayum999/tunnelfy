@@ -232,6 +232,17 @@ suite("processIdentity Test Suite", () => {
     });
   });
 
+  test("reads a downloaded copy's long path, spaces and all", () => {
+    const file =
+      "/Users/example-person/Library/Application Support/Code/User/globalStorage/" +
+      "willbot.tunnelfy/cloudflared/2026.12.2/cloudflared";
+    assert.ok(file.length > 100);
+
+    const result = parsePsOutput(`Thu Sep 24 21:18:53 2026 ${file}\n`);
+
+    assert.strictEqual(result.state === "alive" && result.executable, "cloudflared");
+  });
+
   test("non-integer or non-positive pids never reach a command", async () => {
     const calls: RecordedCall[] = [];
     const execFile = fakeExecFile({ stdout: "" }, calls);

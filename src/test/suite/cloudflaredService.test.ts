@@ -1,9 +1,12 @@
 import * as assert from "assert";
 import * as cp from "child_process";
+import * as crypto from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { PassThrough } from "stream";
 import {
+  CloudflaredRelease,
   CloudflaredService,
   CloudflaredServiceOptions,
   defaultKnownFolders,
@@ -205,7 +208,7 @@ suite("cloudflared service: the user's own cloudflared", () => {
   });
 
   test("skips a link or a PATH entry that leads into the storage folder", async () => {
-    const stored = write(path.join(storage, "cloudflared", CURRENT, "cloudflared"), "1.0.0");
+    const stored = write(path.join(storage, "elsewhere", "cloudflared"), "1.0.0");
     write(path.join(storage, "bin", "cloudflared"), "1.0.0");
     const linked = link(stored, path.join(folder("a"), "cloudflared"));
     link(path.join(storage, "bin"), path.join(sandbox, "b"));
@@ -251,7 +254,14 @@ suite("cloudflared service: the user's own cloudflared", () => {
         storageDir: path.join(locked, "storage"),
       }).find();
 
-      assert.strictEqual(result.kind, "missing");
+      // Nothing can be said about the stored copy either: it is not taken for absent
+      assert.deepStrictEqual(result, {
+        kind: "unusable",
+        reason: "unreadable",
+        version: CURRENT,
+        code: "EACCES",
+        discarded: false,
+      });
       assert.deepStrictEqual(calls, []);
     } finally {
       fs.chmodSync(locked, 0o700);
@@ -288,5 +298,378 @@ suite("cloudflared service: the user's own cloudflared", () => {
       [path.join("/programs", "cloudflared"), path.join("/programs86", "cloudflared")],
     );
     assert.deepStrictEqual(defaultKnownFolders("freebsd", {}), []);
+  });
+});
+
+// The downloaded copies. The list is made here, with the checksums of a few bytes of fake program.
+
+const OLDER = "2026.2.0";
+const OLDEST = "2026.1.0";
+const WITHDRAWN = "2025.12.0";
+const SYSTEMS = [
+  "linux-x64",
+  "linux-ia32",
+  "linux-arm",
+  "linux-arm64",
+  "darwin-x64",
+  "darwin-arm64",
+  "win32-x64",
+  "win32-ia32",
+];
+
+const sha256 = (data: Buffer): string => crypto.createHash("sha256").update(data).digest("hex");
+
+/** The bytes that stand for one version's program on one system. */
+const program = (version: string, system = "linux-x64"): Buffer =>
+  Buffer.from(`fake cloudflared ${version} for ${system}`);
+
+function release(version: string, withdrawn?: boolean): CloudflaredRelease {
+  const builds: CloudflaredRelease["builds"] = {};
+  for (const system of SYSTEMS) {
+    const bytes = program(version, system);
+    builds[system] = {
+      asset: `cloudflared-${system}`,
+      size: bytes.length,
+      sha256: sha256(bytes),
+      programSha256: sha256(bytes),
+    };
+  }
+  return { version, publishedAt: "2026-03-01T00:00:00Z", ...(withdrawn && { withdrawn }), builds };
+}
+
+const LIST = [release(CURRENT), release(OLDER), release(OLDEST), release(WITHDRAWN, true)];
+
+type Failure = { code?: number | string; killed?: boolean; signal?: NodeJS.Signals } | "throws";
+
+/** How each version's check goes wrong, where it does */
+let failures: Map<string, Failure>;
+/** Paths that cannot be read */
+let unreadable: Set<string>;
+/** Stored files that were run although they should not have been */
+let unchecked: string[];
+let checkOptions: cp.ExecFileOptions[];
+
+const storedFile = (version: string, name = "cloudflared"): string =>
+  path.join(storage, "cloudflared", version, name);
+
+const store = (version: string, content: Buffer = program(version)): string =>
+  write(storedFile(version), content);
+
+/**
+ * Stands in for running a file, and hashes it at the moment it is called: a storage path that does
+ * not match the list, or is withdrawn, or is reached through a link, is written down as a failure.
+ */
+function hashingExecFile(releases: CloudflaredRelease[], system: () => string): ExecFileFn {
+  return (file, _args, options, callback) => {
+    calls.push(file);
+    checkOptions.push(options);
+    const real = fs.realpathSync(file);
+    const [area, version] = path.relative(storage, real).split(path.sep);
+    if (area === "cloudflared") {
+      const listed = releases.find((entry) => entry.version === version);
+      const matches = listed?.builds[system()]?.programSha256 === sha256(fs.readFileSync(real));
+      if (!listed || listed.withdrawn || !matches || real !== file) {
+        unchecked.push(file);
+      }
+    }
+    const failure = failures.get(version);
+    if (failure === "throws") {
+      throw Object.assign(new Error("spawn failed"), { code: "ENOEXEC" });
+    }
+    setImmediate(() => {
+      if (failure) {
+        callback(Object.assign(new Error("failed"), failure) as unknown as cp.ExecFileException, "", "");
+      } else {
+        callback(null, "cloudflared version of a test\n", "");
+      }
+    });
+  };
+}
+
+function readOrFail(file: string): NodeJS.ReadableStream {
+  if (unreadable.has(file)) {
+    const stream = new PassThrough();
+    setImmediate(() => stream.destroy(Object.assign(new Error("denied"), { code: "EACCES" })));
+    return stream;
+  }
+  return fs.createReadStream(file);
+}
+
+/** A service over the test's list, on the given system. */
+function checking(options: Partial<CloudflaredServiceOptions> = {}): CloudflaredService {
+  const releases = options.releases ?? LIST;
+  const platform = options.platform ?? "linux";
+  const arch = options.arch ?? "x64";
+  return service({
+    releases,
+    execFile: hashingExecFile(releases, () => `${platform}-${arch}`),
+    createReadStream: readOrFail,
+    ...options,
+  });
+}
+
+function makeStoredSandbox(): void {
+  makeSandbox();
+  failures = new Map();
+  unreadable = new Set();
+  unchecked = [];
+  checkOptions = [];
+}
+
+const found = (version: string, more: object = {}): object => ({
+  kind: "found",
+  path: storedFile(version),
+  source: "download",
+  version,
+  outdated: version !== CURRENT,
+  discarded: false,
+  ...more,
+});
+
+suite("an unchecked file is never run", () => {
+  setup(function () {
+    needsPosix(this);
+    makeStoredSandbox();
+  });
+
+  teardown(removeSandbox);
+
+  /** What `find` returned, and that nothing unchecked was run on the way. */
+  async function assertFinds(expected: object, options: Partial<CloudflaredServiceOptions> = {}): Promise<void> {
+    const result = await checking(options).find();
+    assert.deepStrictEqual(unchecked, [], "an unchecked stored file was run");
+    assert.deepStrictEqual(result, expected);
+  }
+
+  test("an altered stored copy is never executed", async () => {
+    const file = store(CURRENT, Buffer.from("something else"));
+
+    await assertFinds({ kind: "missing", build: "linux-x64", discarded: true });
+
+    assert.deepStrictEqual(calls, []);
+    assert.ok(!fs.existsSync(file), "the altered copy was not deleted");
+  });
+
+  test("a stored copy of a version that is not listed is never executed", async () => {
+    const file = store("2030.1.0", program(CURRENT));
+
+    await assertFinds({ kind: "missing", build: "linux-x64", discarded: false });
+
+    assert.deepStrictEqual(calls, []);
+    assert.ok(fs.existsSync(file), "an unlisted copy was deleted");
+  });
+
+  test("a temporary or partly downloaded file is never returned by find", async () => {
+    write(path.join(storage, "cloudflared", "tmp", "0123.part"), program(CURRENT));
+    write(path.join(storage, "cloudflared", "tmp", "0123.program"), program(CURRENT));
+    write(storedFile(CURRENT, "cloudflared.part"), program(CURRENT));
+
+    await assertFinds({ kind: "missing", build: "linux-x64", discarded: false });
+
+    assert.deepStrictEqual(calls, []);
+  });
+
+  test("a stored copy of a withdrawn version is never executed", async () => {
+    const file = store(WITHDRAWN);
+
+    await assertFinds({ kind: "withdrawn", version: WITHDRAWN, discarded: false });
+
+    assert.deepStrictEqual(calls, []);
+    assert.ok(fs.existsSync(file));
+  });
+
+  test("a link or PATH entry into the storage folder is never run unchecked", async () => {
+    const altered = store(CURRENT, Buffer.from("something else"));
+    const withdrawn = store(WITHDRAWN);
+    const toAltered = link(altered, path.join(folder("a"), "cloudflared"));
+    const toWithdrawn = link(withdrawn, path.join(folder("b"), "cloudflared"));
+    const entries = [path.dirname(toAltered), path.dirname(toWithdrawn), path.dirname(altered)];
+
+    await assertFinds(
+      { kind: "withdrawn", version: WITHDRAWN, discarded: true },
+      { ...onPath(...entries), knownFolders: [path.dirname(withdrawn)] },
+    );
+
+    assert.deepStrictEqual(calls, []);
+  });
+
+  test("a link in place of a stored copy is never executed", async () => {
+    const outside = write(path.join(folder("outside"), "cloudflared"), program(CURRENT));
+    const inPlace = link(outside, storedFile(CURRENT));
+
+    await assertFinds({ kind: "missing", build: "linux-x64", discarded: false });
+
+    assert.deepStrictEqual(calls, []);
+    assert.ok(fs.lstatSync(inPlace).isSymbolicLink());
+    assert.deepStrictEqual(fs.readFileSync(outside), program(CURRENT));
+  });
+
+  test("a copy behind a linked version folder is neither executed nor deleted", async () => {
+    const matching = write(path.join(folder("outside"), "cloudflared"), program(CURRENT));
+    const other = write(path.join(folder("theirs"), "cloudflared"), "someone's own file");
+    link(path.dirname(matching), path.dirname(storedFile(CURRENT)));
+    link(path.dirname(other), path.dirname(storedFile(OLDER)));
+
+    await assertFinds({ kind: "missing", build: "linux-x64", discarded: false });
+
+    assert.deepStrictEqual(calls, []);
+    assert.strictEqual(fs.readFileSync(other, "utf8"), "someone's own file");
+  });
+});
+
+suite("cloudflared service: the downloaded copy", () => {
+  setup(function () {
+    needsPosix(this);
+    makeStoredSandbox();
+  });
+
+  teardown(() => {
+    removeSandbox();
+    assert.deepStrictEqual(unchecked, [], "an unchecked stored file was run");
+  });
+
+  test("is returned after a version check of 30 seconds, without a shell", async () => {
+    store(CURRENT);
+
+    assert.deepStrictEqual(await checking().find(), found(CURRENT));
+
+    assert.deepStrictEqual(calls, [storedFile(CURRENT)]);
+    assert.strictEqual(checkOptions[0].timeout, 30_000);
+    assert.strictEqual(checkOptions[0].shell, false);
+  });
+
+  test("comes after the user's own", async () => {
+    store(CURRENT);
+    const own = write(path.join(folder("a"), "cloudflared"), "2.0.0");
+
+    const result = await checking(onPath(path.dirname(own))).find();
+
+    assert.strictEqual(result.kind === "found" && result.path, own);
+    assert.deepStrictEqual(calls, [own]);
+  });
+
+  test("that cannot be read is kept and not run", async () => {
+    const file = store(CURRENT);
+    unreadable.add(file);
+
+    assert.deepStrictEqual(await checking().find(), {
+      kind: "unusable",
+      reason: "unreadable",
+      version: CURRENT,
+      code: "EACCES",
+      discarded: false,
+    });
+
+    assert.deepStrictEqual(calls, []);
+    assert.ok(fs.existsSync(file));
+  });
+
+  test("that cannot be read is named when an older one is used instead", async () => {
+    unreadable.add(store(CURRENT));
+    store(OLDER);
+
+    assert.deepStrictEqual(
+      await checking().find(),
+      found(OLDER, { unreadable: { version: CURRENT, code: "EACCES" } }),
+    );
+  });
+
+  test("that will not run is kept and an older one used", async () => {
+    const file = store(CURRENT);
+    store(OLDER);
+    failures.set(CURRENT, { code: 1 });
+
+    assert.deepStrictEqual(await checking().find(), found(OLDER));
+
+    assert.ok(fs.existsSync(file));
+  });
+
+  test("of the current version is unusable when nothing else runs, with why as its code", async () => {
+    store(CURRENT);
+    store(WITHDRAWN);
+    const cases: [Failure, string][] = [
+      [{ code: 3 }, "exit 3"],
+      [{ killed: true, signal: "SIGKILL" }, "timed out"],
+      [{ signal: "SIGSEGV" }, "SIGSEGV"],
+      [{ code: "EACCES" }, "EACCES"],
+      ["throws", "ENOEXEC"],
+    ];
+    for (const [failure, code] of cases) {
+      failures.set(CURRENT, failure);
+
+      assert.deepStrictEqual(
+        await checking().find(),
+        { kind: "unusable", reason: "cannot-run", version: CURRENT, code, discarded: false },
+        code,
+      );
+    }
+  });
+
+  test("that is altered is deleted, and an older one used", async () => {
+    store(CURRENT, Buffer.from("something else"));
+    store(OLDER);
+
+    assert.deepStrictEqual(await checking().find(), found(OLDER, { discarded: true }));
+  });
+
+  test("of a withdrawn version gives way to one that is allowed", async () => {
+    store(WITHDRAWN);
+    store(OLDEST);
+
+    assert.deepStrictEqual(await checking().find(), found(OLDEST));
+  });
+
+  test("says which older copy was passed over when nothing is left", async () => {
+    const older = store(OLDER);
+    store(OLDEST);
+    failures.set(OLDEST, { code: 1 });
+    unreadable.add(older);
+    const passedOver = { reason: "unreadable", version: OLDER, code: "EACCES" };
+
+    assert.deepStrictEqual(await checking().find(), {
+      kind: "missing",
+      build: "linux-x64",
+      discarded: false,
+      passedOver,
+    });
+    store(WITHDRAWN);
+    assert.deepStrictEqual(await checking().find(), {
+      kind: "withdrawn",
+      version: WITHDRAWN,
+      discarded: false,
+      passedOver,
+    });
+
+    unreadable.clear();
+    failures.set(OLDER, { code: 2 });
+    assert.deepStrictEqual(await checking().find(), {
+      kind: "withdrawn",
+      version: WITHDRAWN,
+      discarded: false,
+      passedOver: { reason: "cannot-run", version: OLDER, code: "exit 2" },
+    });
+  });
+
+  test("is the file for this system and processor", async () => {
+    for (const system of SYSTEMS) {
+      const [platform, arch] = system.split("-") as [NodeJS.Platform, string];
+      const name = platform === "win32" ? "cloudflared.exe" : "cloudflared";
+      const file = write(storedFile(CURRENT, name), program(CURRENT, system));
+
+      const result = await checking({ platform, arch }).find();
+
+      assert.deepStrictEqual(result, found(CURRENT, { path: file }), system);
+      fs.rmSync(path.dirname(file), { recursive: true });
+    }
+  });
+
+  test("is reported missing without a build where Cloudflare publishes none", async () => {
+    for (const [platform, arch] of [["win32", "arm64"], ["freebsd", "x64"]] as [NodeJS.Platform, string][]) {
+      assert.deepStrictEqual(
+        await checking({ platform, arch }).find(),
+        { kind: "missing", discarded: false },
+        `${platform}-${arch}`,
+      );
+    }
   });
 });

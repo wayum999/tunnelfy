@@ -5,6 +5,7 @@
  * path has just been hashed and matched the built-in list, and never for a withdrawn version.
  */
 import * as cp from "child_process";
+import * as crypto from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -67,10 +68,22 @@ export interface CloudflaredServiceOptions {
   /** Newest pin first: entry 0 is the version this release downloads */
   releases?: CloudflaredRelease[];
   execFile?: ExecFileFn;
+  createReadStream?: (file: string) => NodeJS.ReadableStream;
 }
 
 /** How long a user's own cloudflared has to report its version */
 const OWN_VERSION_TIMEOUT_MS = 10_000;
+/** Longer for a stored copy: security software may scan a new file before it first runs */
+const STORED_VERSION_TIMEOUT_MS = 30_000;
+/** The folder for downloaded copies inside Tunnelfy's storage */
+const COPIES_FOLDER = "cloudflared";
+
+/** What stands at a stored copy's path. A link or a folder there is not a copy. */
+type StoredCopy =
+  | { state: "absent" }
+  | { state: "match" }
+  | { state: "mismatch" }
+  | { state: "unreadable"; code: string };
 
 /** The folders Cloudflare's packages and the usual package managers install into. */
 export function defaultKnownFolders(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string[] {
@@ -105,6 +118,7 @@ export class CloudflaredService {
   private readonly knownFolders: string[];
   private readonly releases: CloudflaredRelease[];
   private readonly execFile: ExecFileFn;
+  private readonly createReadStream: (file: string) => NodeJS.ReadableStream;
 
   constructor(options: CloudflaredServiceOptions) {
     this.storageDir = options.storageDir;
@@ -115,24 +129,132 @@ export class CloudflaredService {
     this.knownFolders = options.knownFolders ?? defaultKnownFolders(this.platform, this.env);
     this.releases = options.releases ?? bundledList.releases;
     this.execFile = options.execFile ?? (cp.execFile as unknown as ExecFileFn);
+    this.createReadStream = options.createReadStream ?? fs.createReadStream;
   }
 
-  /** The user's own cloudflared, else what is left to say about getting one. */
+  /** The user's own cloudflared, else a downloaded copy that has just been checked. */
   async find(): Promise<FindResult> {
-    const own = await this.findOwn();
-    if (own) {
-      return own;
+    return (await this.findOwn()) ?? this.findStored();
+  }
+
+  /**
+   * Looks at the downloaded copies, newest pin first. Each is hashed here, immediately before it
+   * is run or handed out; a withdrawn one is neither.
+   */
+  private async findStored(): Promise<FindResult> {
+    let discarded = false;
+    let withdrawn: string | undefined;
+    let passedOver: PassedOver | undefined;
+    let current: PassedOver | undefined;
+    let unreadable: { version: string; code: string } | undefined;
+
+    for (const [index, release] of this.releases.entries()) {
+      const build = release.builds[this.systemKey()];
+      if (!build) {
+        continue;
+      }
+      const file = this.storedFile(release.version);
+      const copy = await this.checkStored(file, build.programSha256);
+      let problem: PassedOver;
+      if (copy.state === "absent") {
+        continue;
+      } else if (copy.state === "mismatch") {
+        await this.discard(file);
+        discarded = true;
+        continue;
+      } else if (copy.state === "unreadable") {
+        problem = { reason: "unreadable", version: release.version, code: copy.code };
+        unreadable ??= { version: release.version, code: copy.code };
+      } else if (release.withdrawn) {
+        withdrawn ??= release.version;
+        continue;
+      } else {
+        const run = await this.runVersion(file, STORED_VERSION_TIMEOUT_MS);
+        if (run.ok) {
+          return {
+            kind: "found",
+            path: file,
+            source: "download",
+            version: release.version,
+            outdated: index !== 0,
+            discarded,
+            ...(unreadable && { unreadable }),
+          };
+        }
+        problem = { reason: "cannot-run", version: release.version, code: run.code };
+      }
+      const what = problem.reason === "unreadable" ? "could not be read" : "would not run";
+      this.warn(`The downloaded cloudflared at ${file} ${what} (${problem.code}); it was left in place`);
+      passedOver ??= problem;
+      if (index === 0) {
+        current = problem;
+      }
     }
-    return { kind: "missing", build: this.buildKey(), discarded: false };
+
+    // A copy of the current version that is there but no use: downloading it again would not help
+    if (current) {
+      return { kind: "unusable", ...current, discarded };
+    }
+    if (withdrawn) {
+      return { kind: "withdrawn", version: withdrawn, discarded, ...(passedOver && { passedOver }) };
+    }
+    const build = this.buildKey();
+    return { kind: "missing", ...(build && { build }), discarded, ...(passedOver && { passedOver }) };
+  }
+
+  /** Where the copy of a listed version belongs. */
+  private storedFile(version: string): string {
+    return path.join(this.storageDir, COPIES_FOLDER, version, this.fileName());
+  }
+
+  /** Hashes the regular file at a stored copy's path and compares it with the list. */
+  private async checkStored(file: string, sha256: string): Promise<StoredCopy> {
+    try {
+      // A linked version folder would let the copy, and its removal, be somewhere else
+      if ((await fs.promises.lstat(path.dirname(file))).isSymbolicLink()) {
+        return { state: "absent" };
+      }
+      if (!(await fs.promises.lstat(file)).isFile()) {
+        return { state: "absent" };
+      }
+      return { state: (await this.hashFile(file)) === sha256 ? "match" : "mismatch" };
+    } catch (error) {
+      const code = errorCode(error);
+      return code === "ENOENT" || code === "ENOTDIR" ? { state: "absent" } : { state: "unreadable", code };
+    }
+  }
+
+  private hashFile(file: string): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const hash = crypto.createHash("sha256");
+      const stream = this.createReadStream(file);
+      stream.on("error", reject);
+      stream.on("data", (chunk) => hash.update(chunk));
+      stream.on("end", () => resolve(hash.digest("hex")));
+    });
+  }
+
+  /** Removes a stored copy that no longer matches. One that stays is still never run. */
+  private async discard(file: string): Promise<void> {
+    try {
+      await fs.promises.unlink(file);
+      this.warn(`Deleted ${file}: it no longer matched the checked file`);
+    } catch (error) {
+      this.warn(`${file} no longer matches the checked file and could not be deleted (${errorCode(error)})`);
+    }
   }
 
   private fileName(): string {
     return this.platform === "win32" ? "cloudflared.exe" : "cloudflared";
   }
 
+  private systemKey(): string {
+    return `${this.platform}-${this.arch}`;
+  }
+
   /** This system's key in the built-in list, when the current release has a file for it. */
   private buildKey(): string | undefined {
-    const key = `${this.platform}-${this.arch}`;
+    const key = this.systemKey();
     return this.releases[0]?.builds[key] ? key : undefined;
   }
 

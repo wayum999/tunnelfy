@@ -6,7 +6,9 @@ import {
   TunnelManager,
   TunnelEvent,
   TunnelEventType,
+  CloudflaredNotFoundError,
 } from "../../services/cloudflared";
+import { CloudflaredService } from "../../services/cloudflared/CloudflaredService";
 import { CloudflareApiService } from "../../services/cloudflareApi";
 import { ProfileManager } from "../../services/profileManager";
 import { Logger, LogComponent } from "../../utils/logger";
@@ -130,6 +132,16 @@ suite("Quick Tunnels Test Suite", () => {
     ],
   } as unknown as CloudflareApiService;
 
+  // For the opt-in tests that really start cloudflared: the shipped lookup, which downloads nothing
+  const locate = async (): Promise<string> => {
+    const service = new CloudflaredService({ storageDir: mockContext.globalStoragePath, logger: mockLogger });
+    const found = await service.find();
+    if (found.kind !== "found") {
+      throw new CloudflaredNotFoundError();
+    }
+    return found.path;
+  };
+
   setup(async function () {
     eventEmitted = null;
     tunnelManager = new TunnelManager(
@@ -137,6 +149,8 @@ suite("Quick Tunnels Test Suite", () => {
       mockLogger,
       mockApiService,
       mockProfileManager,
+      undefined,
+      { locate },
     );
     tunnelManager.onTunnelEvent((event) => {
       eventEmitted = event;

@@ -156,6 +156,38 @@ suite("cloudflared service: the user's own cloudflared", () => {
     assert.deepStrictEqual(calls, [first, second, known]);
   });
 
+  // The other tests give their own PATH and folders; the next two leave both to the service
+  test("searches the process's PATH when none is given", async () => {
+    const own = write(path.join(folder("a"), "cloudflared"), "1.0.0");
+    const before = process.env.PATH;
+    process.env.PATH = path.dirname(own);
+    try {
+      const result = await service({ env: undefined, knownFolders: undefined }).find();
+
+      assertFound(result, own, "path", "1.0.0");
+    } finally {
+      process.env.PATH = before;
+    }
+  });
+
+  test("searches the system's install folders when none are given", async () => {
+    // As Windows, whose install folders come from the environment and so can be in the sandbox
+    const own = write(path.join(folder("programs", "cloudflared"), "cloudflared.exe"), "3.0.0");
+    const before = process.env.ProgramFiles;
+    process.env.ProgramFiles = folder("programs");
+    try {
+      const result = await service({ platform: "win32", env: undefined, knownFolders: undefined }).find();
+
+      assertFound(result, own, "folder", "3.0.0");
+    } finally {
+      if (before === undefined) {
+        delete process.env.ProgramFiles;
+      } else {
+        process.env.ProgramFiles = before;
+      }
+    }
+  });
+
   test("ignores empty and relative PATH entries", async () => {
     const dir = folder("here");
     write(path.join(dir, "cloudflared"), "1.0.0");

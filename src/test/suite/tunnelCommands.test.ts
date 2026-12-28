@@ -471,6 +471,27 @@ suite("Tunnel commands", () => {
       assert.match(errors()[0], /^Failed to generate service file: Invalid workspace folder: .*ENOENT/);
     });
 
+    // A run of 37 or more characters may be a key, so the reason that quotes this path is withheld
+    const LONG_FOLDER = "my-company-marketing-website-redesign-2026";
+
+    test("a service file that cannot be written says so when the folder has a long name", async () => {
+      const long = path.join(folder, LONG_FOLDER);
+      fs.mkdirSync(path.join(long, "cloudflare.web.env"), { recursive: true });
+      openWorkspace(long);
+
+      await generate();
+
+      assert.deepStrictEqual(errors(), ["Failed to generate service file: Failed to write service files"]);
+    });
+
+    test("a workspace folder with a long name that is gone is said to be invalid", async () => {
+      openWorkspace(path.join(folder, LONG_FOLDER));
+
+      await generate();
+
+      assert.deepStrictEqual(errors(), ["Failed to generate service file: Invalid workspace folder"]);
+    });
+
     test("a tunnel name that is too long is answered with the rule for names", async () => {
       await generate("a".repeat(64));
 

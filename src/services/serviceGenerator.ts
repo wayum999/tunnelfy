@@ -4,6 +4,7 @@ import { TunnelManager } from "./cloudflared";
 import { CloudflareApiService } from "./cloudflareApi";
 import { Logger, LogComponent } from "../utils/logger";
 import { UserCancelledError } from "../utils/errors";
+import { mayHoldSecret } from "../utils/secrets";
 import {
   offerGitignoreEntry,
   resolveInsideWorkspace,
@@ -24,12 +25,19 @@ export class ServiceFileGenerationError extends Error {
   }
 }
 
-/**
- * What a wrapper says is why it failed, so that the user is told. The cause stays with it, so the
- * rule for keys and tokens judges both.
- */
+/** What a wrapper says is why it failed, so that the user is told */
 const reasonOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
+
+/**
+ * What failed, and why. The cause stays with it, so the rule for keys and tokens judges both.
+ * A reason that may hold one is left out here, cause and all, so that what failed still reaches
+ * the screen; the caller has logged the reason.
+ */
+const failedBecause = (what: string, error: unknown): ServiceFileGenerationError =>
+  mayHoldSecret(error)
+    ? new ServiceFileGenerationError(what)
+    : new ServiceFileGenerationError(`${what}: ${reasonOf(error)}`, error);
 
 /**
  * Represents the result of generating service files
@@ -142,10 +150,7 @@ export class ServiceGenerator {
             LogComponent.EXTENSION,
             `Invalid workspace folder: ${error}`,
           );
-          throw new ServiceFileGenerationError(
-            `Invalid workspace folder: ${reasonOf(error)}`,
-            error,
-          );
+          throw failedBecause("Invalid workspace folder", error);
         }
 
         // If we have a workspace, create both files there
@@ -182,10 +187,7 @@ export class ServiceGenerator {
             LogComponent.EXTENSION,
             `Failed to write service files: ${error}`,
           );
-          throw new ServiceFileGenerationError(
-            `Failed to write service files: ${reasonOf(error)}`,
-            error,
-          );
+          throw failedBecause("Failed to write service files", error);
         }
 
         // Open only the service file; the env file holds the token

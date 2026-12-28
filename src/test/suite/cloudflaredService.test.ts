@@ -4,7 +4,14 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { PassThrough } from "stream";
+import { PassThrough, Writable } from "stream";
+import * as zlib from "zlib";
+import {
+  CloudflaredDownloadError,
+  CloudflaredDownloadErrorKind,
+  HttpGet,
+  HttpResponse,
+} from "../../services/cloudflared/cloudflaredDownload";
 import {
   CloudflaredRelease,
   CloudflaredService,
@@ -323,15 +330,32 @@ const sha256 = (data: Buffer): string => crypto.createHash("sha256").update(data
 const program = (version: string, system = "linux-x64"): Buffer =>
   Buffer.from(`fake cloudflared ${version} for ${system}`);
 
+/** A gzipped tar holding one file called cloudflared, as the macOS builds are. */
+function tgz(content: Buffer): Buffer {
+  const header = Buffer.alloc(512);
+  header.write("cloudflared", 0);
+  header.write("0000755\0", 100);
+  header.write(`${content.length.toString(8).padStart(11, "0")}\0`, 124);
+  header.write("0", 156);
+  header.write("ustar\0" + "00", 257);
+  const padded = Buffer.alloc(Math.ceil(content.length / 512) * 512);
+  content.copy(padded);
+  return zlib.gzipSync(Buffer.concat([header, padded, Buffer.alloc(1024)]));
+}
+
+/** What the release page serves for one version and system. */
+const asset = (version: string, system = "linux-x64"): Buffer =>
+  system.startsWith("darwin") ? tgz(program(version, system)) : program(version, system);
+
 function release(version: string, withdrawn?: boolean): CloudflaredRelease {
   const builds: CloudflaredRelease["builds"] = {};
   for (const system of SYSTEMS) {
-    const bytes = program(version, system);
+    const download = asset(version, system);
     builds[system] = {
-      asset: `cloudflared-${system}`,
-      size: bytes.length,
-      sha256: sha256(bytes),
-      programSha256: sha256(bytes),
+      asset: `cloudflared-${system}${system.startsWith("darwin") ? ".tgz" : ""}`,
+      size: download.length,
+      sha256: sha256(download),
+      programSha256: sha256(program(version, system)),
     };
   }
   return { version, publishedAt: "2026-03-01T00:00:00Z", ...(withdrawn && { withdrawn }), builds };
@@ -348,6 +372,8 @@ let unreadable: Set<string>;
 /** Stored files that were run although they should not have been */
 let unchecked: string[];
 let checkOptions: cp.ExecFileOptions[];
+/** Called while a version check is running */
+let duringCheck: () => void;
 
 const storedFile = (version: string, name = "cloudflared"): string =>
   path.join(storage, "cloudflared", version, name);
@@ -377,6 +403,7 @@ function hashingExecFile(releases: CloudflaredRelease[], system: () => string): 
       throw Object.assign(new Error("spawn failed"), { code: "ENOEXEC" });
     }
     setImmediate(() => {
+      duringCheck();
       if (failure) {
         callback(Object.assign(new Error("failed"), failure) as unknown as cp.ExecFileException, "", "");
       } else {
@@ -414,6 +441,70 @@ function makeStoredSandbox(): void {
   unreadable = new Set();
   unchecked = [];
   checkOptions = [];
+  duringCheck = () => {};
+  urls = [];
+  served = asset(CURRENT);
+  waits = [];
+}
+
+const DOWNLOADS = "https://github.com/cloudflare/cloudflared/releases/download/";
+/** Every address asked for, what the next request is answered with, and every wait */
+let urls: string[];
+let served: Buffer;
+let waits: number[];
+
+/** A getter that records the address and streams the bytes to be served. Nothing is sent. */
+const fakeGet: HttpGet = (url, onResponse) => {
+  urls.push(url);
+  setImmediate(() => {
+    const response = Object.assign(new PassThrough(), { statusCode: 200, headers: {} });
+    onResponse(response as HttpResponse);
+    response.end(served);
+  });
+  return { on: () => undefined, destroy: () => undefined };
+};
+
+/** A service that can download: the current version's file is served, and waits take no time. */
+function downloading(options: Partial<CloudflaredServiceOptions> = {}): CloudflaredService {
+  return checking({
+    httpGet: fakeGet,
+    wait: async (ms) => {
+      waits.push(ms);
+    },
+    ...options,
+  });
+}
+
+const copiesFolder = (): string => path.join(storage, "cloudflared");
+const temporaryFiles = (): string[] => {
+  const tmp = path.join(copiesFolder(), "tmp");
+  return fs.existsSync(tmp) ? fs.readdirSync(tmp) : [];
+};
+const copied = (): object => ({ path: storedFile(CURRENT), version: CURRENT });
+
+/** Only the current version's own file is ever asked for, from Cloudflare's release page. */
+function assertOnlyTheReleaseWasAsked(system = "linux-x64"): void {
+  const expected = `${DOWNLOADS}${CURRENT}/cloudflared-${system}${system.startsWith("darwin") ? ".tgz" : ""}`;
+  for (const url of urls) {
+    assert.strictEqual(url, expected);
+  }
+}
+
+/** Rejects with the given kind and code, leaving no temporary file. */
+async function failsAs(
+  download: Promise<unknown>,
+  kind: CloudflaredDownloadErrorKind,
+  code?: string,
+): Promise<void> {
+  await assert.rejects(download, (error: unknown) => {
+    assert.ok(error instanceof CloudflaredDownloadError, String(error));
+    assert.strictEqual(error.kind, kind, error.message);
+    if (code !== undefined) {
+      assert.strictEqual(error.code, code);
+    }
+    return true;
+  });
+  assert.deepStrictEqual(temporaryFiles(), [], "a temporary file was left");
 }
 
 const found = (version: string, more: object = {}): object => ({
@@ -440,6 +531,107 @@ suite("an unchecked file is never run", () => {
     assert.deepStrictEqual(unchecked, [], "an unchecked stored file was run");
     assert.deepStrictEqual(result, expected);
   }
+
+  /** A failed download: nothing was run, and `find` still has nothing to give. */
+  async function assertNothingCameOf(
+    download: Promise<unknown>,
+    kind: CloudflaredDownloadErrorKind,
+    system = "linux-x64",
+  ): Promise<void> {
+    await failsAs(download, kind);
+    assert.deepStrictEqual(calls, [], "something was executed");
+    const [platform, arch] = system.split("-") as [NodeJS.Platform, string];
+    await assertFinds({ kind: "missing", build: system, discarded: false }, { platform, arch });
+    assert.deepStrictEqual(calls, []);
+    assert.ok(!fs.existsSync(storedFile(CURRENT)), "a copy was left in place");
+    assertOnlyTheReleaseWasAsked(system);
+  }
+
+  const MAC = { platform: "darwin" as NodeJS.Platform, arch: "arm64" };
+
+  test("a download with the wrong checksum is deleted and nothing is executed", async () => {
+    served = Buffer.alloc(asset(CURRENT).length, "x");
+
+    await assertNothingCameOf(downloading().download(), "mismatch");
+  });
+
+  test("a download larger than listed is stopped and nothing is executed", async () => {
+    served = Buffer.concat([asset(CURRENT), Buffer.from("more")]);
+
+    await assertNothingCameOf(downloading().download(), "mismatch");
+  });
+
+  test("a macOS archive that matches but whose program does not is never executed", async () => {
+    const releases = [release(CURRENT)];
+    served = tgz(Buffer.from("not the listed program"));
+    releases[0].builds["darwin-arm64"] = {
+      ...releases[0].builds["darwin-arm64"]!,
+      size: served.length,
+      sha256: sha256(served),
+    };
+
+    await assertNothingCameOf(downloading({ ...MAC, releases }).download(), "mismatch", "darwin-arm64");
+  });
+
+  test("a macOS archive that does not match is neither stored nor run, although the program inside does", async () => {
+    const releases = [release(CURRENT)];
+    served = asset(CURRENT, "darwin-arm64");
+    releases[0].builds["darwin-arm64"]!.sha256 = sha256(Buffer.from("another archive"));
+    const read: string[] = [];
+
+    await assertNothingCameOf(
+      downloading({
+        ...MAC,
+        releases,
+        createReadStream: (file) => {
+          read.push(file);
+          return fs.createReadStream(file);
+        },
+      }).download(),
+      "mismatch",
+      "darwin-arm64",
+    );
+    assert.deepStrictEqual(read, [], "the archive was opened to be unpacked");
+  });
+
+  test("a download cancelled before it is in place leaves nothing that find returns", async () => {
+    const whileReceiving = new AbortController();
+    await assertNothingCameOf(
+      downloading().download({ signal: whileReceiving.signal, onProgress: () => whileReceiving.abort() }),
+      "cancelled",
+    );
+
+    const whileUnpacking = new AbortController();
+    served = asset(CURRENT, "darwin-arm64");
+    urls = [];
+    await assertNothingCameOf(
+      downloading({
+        ...MAC,
+        createReadStream: (file) => {
+          whileUnpacking.abort();
+          return fs.createReadStream(file);
+        },
+      }).download({ signal: whileUnpacking.signal }),
+      "cancelled",
+      "darwin-arm64",
+    );
+  });
+
+  test("a download over a link to a matching file replaces the link and leaves its target alone", async () => {
+    const outside = write(path.join(folder("outside"), "cloudflared"), program(CURRENT), 0o700);
+    link(outside, storedFile(CURRENT));
+    const before = fs.statSync(outside);
+
+    assert.deepStrictEqual(await downloading().download(), copied());
+
+    assert.strictEqual(urls.length, 1, "no request was made");
+    assert.ok(fs.lstatSync(storedFile(CURRENT)).isFile(), "the copy is not a regular file");
+    assert.deepStrictEqual(fs.readFileSync(outside), program(CURRENT));
+    assert.strictEqual(fs.statSync(outside).mode, before.mode);
+    assert.strictEqual(fs.statSync(outside).ino, before.ino);
+    await assertFinds(found(CURRENT));
+    assertOnlyTheReleaseWasAsked();
+  });
 
   test("an altered stored copy is never executed", async () => {
     const file = store(CURRENT, Buffer.from("something else"));
@@ -671,5 +863,328 @@ suite("cloudflared service: the downloaded copy", () => {
         `${platform}-${arch}`,
       );
     }
+  });
+});
+
+suite("cloudflared service: download", () => {
+  setup(function () {
+    needsPosix(this);
+    makeStoredSandbox();
+  });
+
+  teardown(() => {
+    removeSandbox();
+    assert.deepStrictEqual(unchecked, [], "an unchecked stored file was run");
+  });
+
+  const isStored = (): boolean => fs.existsSync(storedFile(CURRENT));
+
+  test("puts a checked copy in place, runs its version check once and reports its progress", async () => {
+    const progress: [number, number][] = [];
+    const service = downloading();
+
+    assert.deepStrictEqual(
+      await service.download({ onProgress: (received, total) => progress.push([received, total]) }),
+      copied(),
+    );
+
+    const size = asset(CURRENT).length;
+    assert.deepStrictEqual(progress, [[size, size]]);
+    assert.deepStrictEqual(fs.readFileSync(storedFile(CURRENT)), program(CURRENT));
+    assert.strictEqual(fs.statSync(storedFile(CURRENT)).mode & 0o777, 0o755);
+    for (const dir of [copiesFolder(), path.join(copiesFolder(), "tmp"), path.dirname(storedFile(CURRENT))]) {
+      assert.strictEqual(fs.statSync(dir).mode & 0o777, 0o700, dir);
+    }
+    assert.deepStrictEqual(temporaryFiles(), []);
+    assert.deepStrictEqual(calls, [storedFile(CURRENT)]);
+    assert.strictEqual(checkOptions[0].timeout, 30_000);
+    assert.deepStrictEqual(await service.find(), found(CURRENT));
+    assert.strictEqual(urls.length, 1);
+    assertOnlyTheReleaseWasAsked();
+  });
+
+  test("unpacks the program out of a macOS archive", async () => {
+    served = asset(CURRENT, "darwin-arm64");
+
+    await downloading({ platform: "darwin", arch: "arm64" }).download();
+
+    assert.deepStrictEqual(fs.readFileSync(storedFile(CURRENT)), program(CURRENT, "darwin-arm64"));
+    assert.deepStrictEqual(temporaryFiles(), []);
+    assertOnlyTheReleaseWasAsked("darwin-arm64");
+  });
+
+  test("makes no request for a copy that is already there", async () => {
+    store(CURRENT);
+
+    assert.deepStrictEqual(await downloading().download(), copied());
+
+    assert.deepStrictEqual(urls, []);
+    assert.deepStrictEqual(calls, [storedFile(CURRENT)]);
+  });
+
+  test("replaces a copy that no longer matches", async () => {
+    store(CURRENT, Buffer.from("something else"));
+
+    await downloading().download();
+
+    assert.deepStrictEqual(fs.readFileSync(storedFile(CURRENT)), program(CURRENT));
+    assert.strictEqual(urls.length, 1);
+  });
+
+  test("fails as unreadable, with no request, over a copy it cannot read", async () => {
+    unreadable.add(store(CURRENT));
+
+    await failsAs(downloading().download(), "unreadable", "EACCES");
+
+    assert.deepStrictEqual(urls, []);
+    assert.deepStrictEqual(calls, []);
+    assert.ok(isStored());
+  });
+
+  test("asks for nothing without a build, or for a withdrawn version", async () => {
+    await failsAs(downloading({ platform: "win32", arch: "arm64" }).download(), "other", "no build");
+    store(WITHDRAWN);
+    await failsAs(downloading({ releases: [release(WITHDRAWN, true)] }).download(), "other", "withdrawn version");
+
+    assert.deepStrictEqual(urls, []);
+    assert.deepStrictEqual(calls, []);
+  });
+
+  test("says the disk is full", async () => {
+    const full = () =>
+      new Writable({
+        write: (_chunk, _encoding, done) => done(Object.assign(new Error("full"), { code: "ENOSPC" })),
+      });
+
+    await failsAs(downloading({ createWriteStream: full }).download(), "disk-full");
+
+    assert.ok(!isStored());
+  });
+
+  test("says it cannot write to a storage path that is a file", async () => {
+    write(storage, "in the way");
+
+    await failsAs(downloading().download(), "storage", "ENOTDIR");
+
+    assert.deepStrictEqual(urls, []);
+    assert.strictEqual(fs.readFileSync(storage, "utf8"), "in the way");
+  });
+
+  test("says it cannot write when a link in place of the copy cannot be removed", async function () {
+    if (process.getuid?.() === 0) {
+      this.skip();
+    }
+    const outside = write(path.join(folder("outside"), "cloudflared"), program(CURRENT));
+    link(outside, storedFile(CURRENT));
+    fs.chmodSync(path.dirname(storedFile(CURRENT)), 0o500);
+    try {
+      await failsAs(downloading().download(), "storage", "EACCES");
+
+      assert.deepStrictEqual(urls, []);
+      assert.deepStrictEqual(calls, []);
+      assert.ok(fs.lstatSync(storedFile(CURRENT)).isSymbolicLink());
+    } finally {
+      fs.chmodSync(path.dirname(storedFile(CURRENT)), 0o700);
+    }
+  });
+
+  test("removes a linked folder of its own, and nothing inside where it led", async () => {
+    const theirs = write(path.join(folder("theirs"), "cloudflared"), "someone's own file");
+    const old = write(path.join(folder("files"), "old.txt"), "keep me");
+    const longAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    fs.utimesSync(old, longAgo, longAgo);
+    link(path.dirname(theirs), path.dirname(storedFile(CURRENT)));
+    link(path.dirname(old), path.join(copiesFolder(), "tmp"));
+
+    await downloading().download();
+
+    assert.strictEqual(fs.readFileSync(theirs, "utf8"), "someone's own file");
+    assert.deepStrictEqual(fs.readdirSync(path.dirname(old)), ["old.txt"]);
+    assert.ok(fs.lstatSync(path.dirname(storedFile(CURRENT))).isDirectory());
+    assert.ok(fs.lstatSync(path.join(copiesFolder(), "tmp")).isDirectory());
+  });
+
+  test("lets two windows download at once", async () => {
+    const results = await Promise.all([downloading().download(), downloading().download()]);
+
+    assert.deepStrictEqual(results, [copied(), copied()]);
+    assert.strictEqual(urls.length, 2);
+    assert.deepStrictEqual(temporaryFiles(), []);
+    assert.deepStrictEqual(await downloading().find(), found(CURRENT));
+  });
+
+  const busy = () => Object.assign(new Error("busy"), { code: "EPERM" });
+
+  test("tries again when the checked file cannot be put in place", async () => {
+    let tries = 0;
+    const rename = async (from: string, to: string) => {
+      if (++tries === 1) {
+        throw busy();
+      }
+      await fs.promises.rename(from, to);
+    };
+
+    assert.deepStrictEqual(await downloading({ rename }).download(), copied());
+
+    assert.strictEqual(tries, 2);
+    assert.deepStrictEqual(waits, [1000]);
+  });
+
+  test("gives up after three tries at putting it in place", async () => {
+    let tries = 0;
+    const rename = async () => {
+      tries++;
+      throw busy();
+    };
+
+    await failsAs(downloading({ rename }).download(), "store-failed", "EPERM");
+
+    assert.strictEqual(tries, 3);
+    assert.deepStrictEqual(waits, [1000, 1000]);
+    assert.deepStrictEqual(calls, []);
+    assert.ok(!isStored());
+  });
+
+  test("uses a matching copy that another window put there first", async () => {
+    const rename = async () => {
+      store(CURRENT);
+      throw busy();
+    };
+
+    assert.deepStrictEqual(await downloading({ rename }).download(), copied());
+
+    assert.deepStrictEqual(waits, []);
+    assert.deepStrictEqual(temporaryFiles(), []);
+  });
+
+  test("runs nothing when the file in place is not the one that was checked", async () => {
+    const rename = async (from: string, to: string) => {
+      await fs.promises.rename(from, to);
+      fs.writeFileSync(to, "changed underneath");
+    };
+
+    await failsAs(downloading({ rename }).download(), "store-failed", "CHANGED");
+
+    assert.deepStrictEqual(waits, [1000, 1000]);
+    assert.deepStrictEqual(calls, []);
+    assert.ok(!isStored());
+  });
+
+  /** A reader that fails for the copy in place as long as `failing` says so. */
+  function failingReader(failing: (read: number) => boolean) {
+    let read = 0;
+    return (file: string): NodeJS.ReadableStream => {
+      if (file !== storedFile(CURRENT) || !failing(++read)) {
+        return fs.createReadStream(file);
+      }
+      const stream = new PassThrough();
+      setImmediate(() => stream.destroy(Object.assign(new Error("locked"), { code: "EBUSY" })));
+      return stream;
+    };
+  }
+
+  test("reads the copy again after a read error that clears", async () => {
+    const createReadStream = failingReader((read) => read < 3);
+
+    assert.deepStrictEqual(await downloading({ createReadStream }).download(), copied());
+
+    assert.deepStrictEqual(waits, [1000, 1000]);
+    assert.deepStrictEqual(calls, [storedFile(CURRENT)]);
+  });
+
+  test("fails as unreadable after three read errors, and leaves the file", async () => {
+    await failsAs(downloading({ createReadStream: failingReader(() => true) }).download(), "unreadable", "EBUSY");
+
+    assert.deepStrictEqual(waits, [1000, 1000]);
+    assert.deepStrictEqual(calls, []);
+    assert.ok(isStored());
+  });
+
+  test("keeps a copy that fails or outlasts its version check, and does not fetch it again", async () => {
+    const cases: [Failure, string][] = [
+      [{ code: 1 }, "exit 1"],
+      [{ killed: true, signal: "SIGKILL" }, "timed out"],
+      [{ signal: "SIGSEGV" }, "SIGSEGV"],
+      [{ code: "EACCES" }, "EACCES"],
+    ];
+    for (const [failure, code] of cases) {
+      failures.set(CURRENT, failure);
+
+      await failsAs(downloading().download(), "cannot-run", code);
+
+      assert.ok(isStored(), code);
+    }
+    failures.clear();
+    assert.deepStrictEqual(await downloading().download(), copied());
+    assert.strictEqual(urls.length, 1);
+  });
+
+  test("stops as cancelled after the rename, and leaves the copy for later", async () => {
+    const cancel = new AbortController();
+    const rename = async (from: string, to: string) => {
+      await fs.promises.rename(from, to);
+      cancel.abort();
+    };
+
+    await failsAs(downloading({ rename }).download({ signal: cancel.signal }), "cancelled");
+
+    assert.deepStrictEqual(calls, []);
+    assert.deepStrictEqual(await downloading().find(), found(CURRENT));
+  });
+
+  test("hands out no path when cancelled during the version check", async () => {
+    const cancel = new AbortController();
+    duringCheck = () => cancel.abort();
+
+    await failsAs(downloading().download({ signal: cancel.signal }), "cancelled");
+
+    assert.ok(isStored());
+  });
+
+  test("does not wait out the pause between tries once cancelled", async () => {
+    const cancel = new AbortController();
+    const service = downloading({
+      rename: async () => {
+        throw busy();
+      },
+      wait: () => {
+        setImmediate(() => cancel.abort());
+        return new Promise<void>(() => {});
+      },
+    });
+
+    await failsAs(service.download({ signal: cancel.signal }), "cancelled");
+  });
+
+  test("asks for nothing when already cancelled", async () => {
+    await failsAs(downloading().download({ signal: AbortSignal.abort() }), "cancelled");
+
+    assert.deepStrictEqual(urls, []);
+  });
+
+  test("is stopped by dispose, and cannot be started again", async () => {
+    const service = downloading();
+
+    await failsAs(service.download({ onProgress: () => service.dispose() }), "cancelled");
+    urls = [];
+    await failsAs(service.download(), "cancelled");
+
+    assert.deepStrictEqual(urls, []);
+    assert.ok(!isStored());
+  });
+
+  test("removes temporary files older than a day, and no newer ones", async () => {
+    const now = Date.parse("2026-06-10T12:00:00Z");
+    const hoursAgo = (name: string, hours: number) => {
+      const file = write(path.join(copiesFolder(), "tmp", name), "left behind");
+      const then = new Date(now - hours * 60 * 60 * 1000);
+      fs.utimesSync(file, then, then);
+    };
+    hoursAgo("old.part", 25);
+    hoursAgo("young.part", 23);
+
+    await downloading({ now: () => now }).download();
+
+    assert.deepStrictEqual(temporaryFiles(), ["young.part"]);
   });
 });

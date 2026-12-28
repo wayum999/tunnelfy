@@ -10,7 +10,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { Logger, LogComponent } from "../../utils/logger";
-import { errorCode } from "./cloudflaredDownload";
+import { CloudflaredDownloadError, errorCode, extractEntry, fetchToFile, HttpGet } from "./cloudflaredDownload";
 import type { ExecFileFn } from "./processIdentity";
 import bundledList from "./cloudflaredReleases.json";
 
@@ -68,8 +68,26 @@ export interface CloudflaredServiceOptions {
   /** Newest pin first: entry 0 is the version this release downloads */
   releases?: CloudflaredRelease[];
   execFile?: ExecFileFn;
+  httpGet?: HttpGet;
   createReadStream?: (file: string) => NodeJS.ReadableStream;
+  createWriteStream?: (file: string, options: { flags: string; mode: number }) => NodeJS.WritableStream;
+  rename?: (from: string, to: string) => Promise<void>;
+  wait?: (ms: number) => Promise<void>;
+  now?: () => number;
 }
+
+export interface DownloadOptions {
+  signal?: AbortSignal;
+  /** Bytes received of the bytes expected; once they are equal the file is being checked */
+  onProgress?: (received: number, total: number) => void;
+}
+
+export interface DownloadedCopy {
+  path: string;
+  version: string;
+}
+
+const RELEASE_DOWNLOADS = "https://github.com/cloudflare/cloudflared/releases/download";
 
 /** How long a user's own cloudflared has to report its version */
 const OWN_VERSION_TIMEOUT_MS = 10_000;
@@ -77,6 +95,11 @@ const OWN_VERSION_TIMEOUT_MS = 10_000;
 const STORED_VERSION_TIMEOUT_MS = 30_000;
 /** The folder for downloaded copies inside Tunnelfy's storage */
 const COPIES_FOLDER = "cloudflared";
+/** Tries at putting a checked file in place, and at reading it back */
+const TRIES = 3;
+const RETRY_MS = 1000;
+/** A temporary file this old was left by a window that closed or crashed */
+const STALE_MS = 24 * 60 * 60 * 1000;
 
 /** What stands at a stored copy's path. A link or a folder there is not a copy. */
 type StoredCopy =
@@ -119,6 +142,13 @@ export class CloudflaredService {
   private readonly releases: CloudflaredRelease[];
   private readonly execFile: ExecFileFn;
   private readonly createReadStream: (file: string) => NodeJS.ReadableStream;
+  private readonly createWriteStream: CloudflaredServiceOptions["createWriteStream"];
+  private readonly httpGet: HttpGet | undefined;
+  private readonly rename: (from: string, to: string) => Promise<void>;
+  private readonly wait: (ms: number) => Promise<void>;
+  private readonly now: () => number;
+  /** Aborted by dispose */
+  private readonly lifetime = new AbortController();
 
   constructor(options: CloudflaredServiceOptions) {
     this.storageDir = options.storageDir;
@@ -130,11 +160,276 @@ export class CloudflaredService {
     this.releases = options.releases ?? bundledList.releases;
     this.execFile = options.execFile ?? (cp.execFile as unknown as ExecFileFn);
     this.createReadStream = options.createReadStream ?? fs.createReadStream;
+    this.createWriteStream = options.createWriteStream;
+    this.httpGet = options.httpGet;
+    this.rename = options.rename ?? fs.promises.rename;
+    this.wait = options.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.now = options.now ?? Date.now;
   }
 
   /** The user's own cloudflared, else a downloaded copy that has just been checked. */
   async find(): Promise<FindResult> {
     return (await this.findOwn()) ?? this.findStored();
+  }
+
+  /**
+   * Puts a checked copy of the current version in place and returns it. Nothing is unpacked, run
+   * or renamed into place before its checksum matches. Rejects with a CloudflaredDownloadError.
+   */
+  async download({ signal, onProgress }: DownloadOptions = {}): Promise<DownloadedCopy> {
+    const attempt = new AbortController();
+    const abort = () => attempt.abort();
+    const sources = [this.lifetime.signal, ...(signal ? [signal] : [])];
+    for (const source of sources) {
+      source.addEventListener("abort", abort);
+    }
+    if (sources.some((source) => source.aborted)) {
+      abort();
+    }
+    try {
+      return await this.downloadCurrent(attempt.signal, onProgress);
+    } catch (error) {
+      if (attempt.signal.aborted) {
+        throw new CloudflaredDownloadError("cancelled", { cause: error });
+      }
+      if (error instanceof CloudflaredDownloadError) {
+        throw error;
+      }
+      throw new CloudflaredDownloadError("other", { code: errorCode(error), cause: error });
+    } finally {
+      for (const source of sources) {
+        source.removeEventListener("abort", abort);
+      }
+    }
+  }
+
+  /** Stops a download in progress; none can be started afterwards. */
+  dispose(): void {
+    this.lifetime.abort();
+  }
+
+  private async downloadCurrent(
+    signal: AbortSignal,
+    onProgress: DownloadOptions["onProgress"],
+  ): Promise<DownloadedCopy> {
+    const release = this.releases[0];
+    const build = release?.builds[this.systemKey()];
+    if (!build || release.withdrawn) {
+      throw new CloudflaredDownloadError("other", { code: build ? "withdrawn version" : "no build" });
+    }
+    this.stopIfCancelled(signal);
+    const file = this.storedFile(release.version);
+    const copy = { path: file, version: release.version };
+
+    await this.removeLink(path.dirname(file));
+    await this.removeLink(file);
+    const stored = await this.checkStored(file, build.programSha256);
+    this.stopIfCancelled(signal);
+    if (stored.state === "unreadable") {
+      throw new CloudflaredDownloadError("unreadable", { code: stored.code });
+    }
+    if (stored.state === "match") {
+      await this.checkRuns(file, signal);
+      return copy;
+    }
+    if (stored.state === "mismatch") {
+      await this.discard(file);
+    }
+
+    const temporary = path.join(this.storageDir, COPIES_FOLDER, "tmp");
+    await this.makeFolder(temporary);
+    await this.removeStale(temporary);
+    this.stopIfCancelled(signal);
+
+    // New names for every attempt, so two windows never write one file
+    const name = crypto.randomBytes(16).toString("hex");
+    const part = path.join(temporary, `${name}.part`);
+    const unpacked = path.join(temporary, `${name}.program`);
+    try {
+      const received = await fetchToFile(
+        `${RELEASE_DOWNLOADS}/${release.version}/${build.asset}`,
+        part,
+        { size: build.size },
+        {
+          httpGet: this.httpGet,
+          createWriteStream: this.createWriteStream,
+          signal,
+          onProgress: (bytes) => onProgress?.(bytes, build.size),
+        },
+      );
+      this.stopIfCancelled(signal);
+      // The archive must have matched before it is unpacked: unpacking sets no size limit
+      if (received.size !== build.size || received.sha256 !== build.sha256) {
+        throw new CloudflaredDownloadError("mismatch");
+      }
+
+      let program = { file: part, sha256: received.sha256 };
+      if (build.asset.endsWith(".tgz")) {
+        const entry = await extractEntry(part, "cloudflared", unpacked, {
+          createReadStream: this.createReadStream,
+          createWriteStream: this.createWriteStream,
+        });
+        program = { file: unpacked, sha256: entry.sha256 };
+        this.stopIfCancelled(signal);
+      }
+      if (program.sha256 !== build.programSha256) {
+        throw new CloudflaredDownloadError("mismatch");
+      }
+
+      await this.putInPlace(program.file, file, build.programSha256, signal);
+      this.stopIfCancelled(signal);
+      await this.confirmStored(file, build.programSha256, signal);
+      await this.checkRuns(file, signal);
+      this.logger.info(LogComponent.TUNNEL, `Downloaded and checked cloudflared ${release.version}`);
+      return copy;
+    } finally {
+      await this.removeQuietly(part);
+      await this.removeQuietly(unpacked);
+    }
+  }
+
+  private async putInPlace(program: string, file: string, sha256: string, signal: AbortSignal): Promise<void> {
+    try {
+      await fs.promises.chmod(program, 0o755);
+    } catch (error) {
+      throw new CloudflaredDownloadError("storage", { code: errorCode(error), cause: error });
+    }
+    for (let attempt = 1; ; attempt++) {
+      await this.makeFolder(path.dirname(file));
+      this.stopIfCancelled(signal);
+      try {
+        await this.rename(program, file);
+        return;
+      } catch (error) {
+        // Another window may have finished first, and on Windows may be running its copy
+        if ((await this.checkStored(file, sha256)).state === "match") {
+          return;
+        }
+        this.warn(`Could not move the checked cloudflared to ${file} (${errorCode(error)}), try ${attempt}`);
+        if (attempt === TRIES) {
+          throw new CloudflaredDownloadError("store-failed", { code: errorCode(error), cause: error });
+        }
+      }
+      await this.pause(RETRY_MS, signal);
+    }
+  }
+
+  /** Reads back the file that was put in place. A lasting read error leaves it there. */
+  private async confirmStored(file: string, sha256: string, signal: AbortSignal): Promise<void> {
+    let unread = 0;
+    let changed = 0;
+    for (;;) {
+      const stored = await this.checkStored(file, sha256);
+      this.stopIfCancelled(signal);
+      if (stored.state === "match") {
+        return;
+      }
+      if (stored.state === "unreadable") {
+        if (++unread === TRIES) {
+          throw new CloudflaredDownloadError("unreadable", { code: stored.code });
+        }
+      } else if (++changed === TRIES) {
+        if (stored.state === "mismatch") {
+          await this.discard(file);
+        }
+        throw new CloudflaredDownloadError("store-failed", { code: "CHANGED" });
+      }
+      await this.pause(RETRY_MS, signal);
+    }
+  }
+
+  /** The version check of a copy that has just matched. A copy that fails it is kept. */
+  private async checkRuns(file: string, signal: AbortSignal): Promise<void> {
+    this.stopIfCancelled(signal);
+    const run = await this.runVersion(file, STORED_VERSION_TIMEOUT_MS);
+    this.stopIfCancelled(signal);
+    if (!run.ok) {
+      this.warn(`The downloaded cloudflared at ${file} would not run (${run.code}); it was left in place`);
+      throw new CloudflaredDownloadError("cannot-run", { code: run.code });
+    }
+  }
+
+  private stopIfCancelled(signal: AbortSignal): void {
+    if (signal.aborted) {
+      throw new CloudflaredDownloadError("cancelled");
+    }
+  }
+
+  /** Waits, but not past a cancel. */
+  private async pause(ms: number, signal: AbortSignal): Promise<void> {
+    this.stopIfCancelled(signal);
+    let abort = () => {};
+    await Promise.race([
+      this.wait(ms),
+      new Promise<void>((resolve) => {
+        abort = resolve;
+        signal.addEventListener("abort", abort);
+      }),
+    ]);
+    signal.removeEventListener("abort", abort);
+    this.stopIfCancelled(signal);
+  }
+
+  /** Removes a link at a path of ours, never what it points to. */
+  private async removeLink(file: string): Promise<void> {
+    let isLink: boolean;
+    try {
+      isLink = (await fs.promises.lstat(file)).isSymbolicLink();
+    } catch {
+      // Nothing there, or nothing that can be seen: what is done next reports that
+      return;
+    }
+    if (!isLink) {
+      return;
+    }
+    try {
+      await fs.promises.unlink(file);
+      this.warn(`Removed a link found at ${file}`);
+    } catch (error) {
+      throw new CloudflaredDownloadError("storage", { code: errorCode(error), cause: error });
+    }
+  }
+
+  /** Makes a folder of ours that only its owner can read, in place of any link there. */
+  private async makeFolder(folder: string): Promise<void> {
+    await this.removeLink(folder);
+    try {
+      await fs.promises.mkdir(folder, { recursive: true, mode: 0o700 });
+    } catch (error) {
+      throw new CloudflaredDownloadError("storage", { code: errorCode(error), cause: error });
+    }
+  }
+
+  private async removeStale(temporary: string): Promise<void> {
+    let names: string[];
+    try {
+      names = await fs.promises.readdir(temporary);
+    } catch (error) {
+      this.warn(`Could not look for old temporary files in ${temporary} (${errorCode(error)})`);
+      return;
+    }
+    for (const name of names) {
+      const file = path.join(temporary, name);
+      try {
+        if (this.now() - (await fs.promises.lstat(file)).mtimeMs > STALE_MS) {
+          await fs.promises.unlink(file);
+        }
+      } catch (error) {
+        // Another window may have removed it first
+        this.warn(`Could not remove the old temporary file ${file} (${errorCode(error)})`);
+      }
+    }
+  }
+
+  /** Removes a temporary file of this attempt, if it is still there. */
+  private async removeQuietly(file: string): Promise<void> {
+    try {
+      await fs.promises.unlink(file);
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT") {
+        this.warn(`Could not remove ${file} (${errorCode(error)}); a later download will`);
+      }
+    }
   }
 
   /**

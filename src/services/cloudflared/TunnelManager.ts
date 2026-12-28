@@ -77,13 +77,15 @@ export interface CloudflareTunnel {
  * Builds the cloudflared argv and environment for running a named tunnel.
  * The token is passed as TUNNEL_TOKEN in the environment, never on the command
  * line, where any local user could read it from the process list.
+ * --no-autoupdate stops cloudflared replacing itself and exiting mid-run, which
+ * would drop the tunnel: nothing here restarts it.
  */
 export function buildTunnelRunInvocation(
   targetUrl: string,
   token: string,
 ): { args: string[]; env: NodeJS.ProcessEnv } {
   return {
-    args: ["tunnel", "--url", targetUrl, "run"],
+    args: ["tunnel", "--no-autoupdate", "--url", targetUrl, "run"],
     env: { ...process.env, TUNNEL_TOKEN: token },
   };
 }
@@ -704,7 +706,7 @@ export class TunnelManager {
       }
 
       // Build the command arguments
-      const args = ["tunnel", "--url", targetUrl];
+      const args = ["tunnel", "--no-autoupdate", "--url", targetUrl];
       const cmdString = `${JSON.stringify(cloudflaredPath)} ${args.join(" ")}`;
       this.logger.info(LogComponent.TUNNEL, `Running command: ${cmdString}`);
 

@@ -256,6 +256,11 @@ suite("Quick Tunnels Test Suite", () => {
       assert.deepStrictEqual(listed.map((t) => [t.tunnelId, t.port, t.tunnelUrl]), [[tunnelId, 8080, URL_A]]);
     });
 
+    test("starts cloudflared with self-update off (TUNNEL-104)", async () => {
+      const { child } = await startHealthy(8080);
+      assert.deepStrictEqual(child.args, ["tunnel", "--no-autoupdate", "--url", "http://localhost:8080"]);
+    });
+
     test("a URL timeout stops the attempt's own child before the error reaches the caller (4.1)", async function () {
       this.timeout(10000);
       const pending = manager.createQuickTunnel(8080);

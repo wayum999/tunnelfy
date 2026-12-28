@@ -287,6 +287,7 @@ suite("TunnelManager Test Suite", () => {
       assert.ok(!argv.includes("test-token"), `token found on argv: ${argv}`);
       assert.ok(!child.spawnargs.includes("--token"), "--token flag found on argv");
       assert.ok(child.spawnargs.includes("run"), "run subcommand missing");
+      assert.ok(child.spawnargs.includes("--no-autoupdate"), `--no-autoupdate missing from argv: ${argv}`);
 
       const configPath = path.join(
         mockContext.globalStoragePath,
@@ -309,7 +310,7 @@ suite("TunnelManager Test Suite", () => {
       "http://localhost:8080",
       "fake-token-value",
     );
-    assert.deepStrictEqual(args, ["tunnel", "--url", "http://localhost:8080", "run"]);
+    assert.deepStrictEqual(args, ["tunnel", "--no-autoupdate", "--url", "http://localhost:8080", "run"]);
     assert.ok(!args.some((arg) => arg.includes("fake-token-value")));
     assert.strictEqual(env.TUNNEL_TOKEN, "fake-token-value");
     assert.strictEqual(env.PATH, process.env.PATH, "parent environment not inherited");

@@ -2,6 +2,10 @@
 
 All notable changes to the "tunnelfy" extension will be documented in this file.
 
+## [0.2.6] - 2026-12-28
+
+- FIXED: Tunnels on Mac and Linux no longer drop when cloudflared updates itself. On Mac and Linux, a cloudflared you installed by hand no longer updates itself while Tunnelfy runs it, so update it yourself.
+
 ## [0.2.5] - 2026-12-28
 
 - UPDATED: The store listing is now called "Tunnelfy for Cloudflare Tunnel". Inside VS Code it is still Tunnelfy, and installed copies update as usual.

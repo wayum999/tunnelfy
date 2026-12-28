@@ -7,7 +7,8 @@
  *   npm run cloudflared:update -- --withdraw <version>
  *
  * The first form downloads every build of that release into a fresh temporary folder, compares each
- * one with what Cloudflare publishes about it, and writes the list only when all of them agree.
+ * one with what Cloudflare publishes about it, and writes the list only when all of them agree. For
+ * a version that is already listed they must also be exactly what the list says.
  * Nothing it downloads is ever executed. The second marks a listed version as unsafe, so that
  * Tunnelfy never runs it; it downloads nothing. No entry is ever removed.
  */
@@ -179,6 +180,27 @@ async function checkBuild({ version, file, release, notes, folder, download }) {
   return { asset: file, size: bytes.length, sha256: checksum, programSha256 };
 }
 
+/** Throws unless a listed version still has exactly the date, the builds and the files in its entry. */
+function assertAsListed(entry, { publishedAt, builds }) {
+  const { version } = entry;
+  if (publishedAt !== entry.publishedAt) {
+    throw new Error(`${version}: publishedAt is ${publishedAt}, but ${entry.publishedAt} in the list`);
+  }
+  for (const system of new Set([...Object.keys(entry.builds), ...Object.keys(builds)])) {
+    const listed = entry.builds[system];
+    const now = builds[system];
+    if (!listed || !now) {
+      const file = (listed ?? now).asset;
+      throw new Error(`${file}: ${version} ${listed ? "has" : "is listed with"} no build for ${system}`);
+    }
+    for (const field of ["asset", "size", "sha256", "programSha256"]) {
+      if (now[field] !== listed[field]) {
+        throw new Error(`${now.asset}: ${field} is ${now[field]}, but ${listed[field]} in the list for ${version}`);
+      }
+    }
+  }
+}
+
 /** Checks every build of `version` and puts the version in front of the list. */
 async function updateCloudflared({
   version,
@@ -189,7 +211,8 @@ async function updateCloudflared({
 }) {
   assertVersion(version);
   const list = readList(listPath);
-  if (list.releases.some((entry) => entry.version === version && entry.withdrawn)) {
+  const listed = list.releases.find((entry) => entry.version === version);
+  if (listed?.withdrawn) {
     throw new Error(`${version} is withdrawn and cannot be made current again`);
   }
   const release = await readRelease(version, fetchFn);
@@ -206,8 +229,12 @@ async function updateCloudflared({
     fs.rmSync(folder, { recursive: true, force: true });
   }
 
+  const checked = { version, publishedAt: release.published_at, builds };
+  if (listed) {
+    assertAsListed(listed, checked);
+  }
   const others = list.releases.filter((entry) => entry.version !== version);
-  list.releases = [{ version, publishedAt: release.published_at, builds }, ...others];
+  list.releases = [checked, ...others];
   writeList(listPath, list);
   log(`cloudflared ${version} is now the current version.`);
 }

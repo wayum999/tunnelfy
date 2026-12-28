@@ -786,7 +786,9 @@ Each Tunnelfy release downloads one cloudflared version that was tried first. Th
 3. Start a real quick tunnel with the new file. Download the build for your system from Cloudflare's release page, check that its SHA-256 is the one in the new entry (on macOS compare the program unpacked from the archive with `programSha256`), then run `./<file> tunnel --no-autoupdate --url http://localhost:<port>` against a throwaway local page and open the address it prints.
 4. Commit the changed list, then start the [real download job](#the-real-download-job) on that commit.
 
-Running the command for a version that is already listed checks it again and makes it the current one. That is how to go back to an earlier version.
+Running the command for a version that is already listed checks it again and makes it the current one. That is how to go back to an earlier version. Its files, sizes, checksums and publication date must be exactly those in the list.
+
+If the command says that one of them differs, Cloudflare's release is no longer the one that was tried, and the list stays as it was. Do not work around it, for example by editing or removing the entry. Compare with Cloudflare's own announcement first, and use another version if in doubt.
 
 **To withdraw a version that is unsafe:**
 

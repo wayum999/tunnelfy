@@ -307,9 +307,12 @@ suite("cloudflared update command", () => {
     });
 
     test("keeps one entry, in front, when a listed version is run again", async () => {
+      const before = readList().releases;
+
       await run(["2026.11.0"], fakes(OLD));
 
       assert.deepStrictEqual(listed(), ["2026.11.0", "2026.12.2", "2026.10.0", "2026.9.1"]);
+      assert.deepStrictEqual(readList().releases[0], before[3]);
     });
 
     test("checks a listed version again before moving it", async () => {
@@ -317,6 +320,68 @@ suite("cloudflared update command", () => {
       release.digests.set(LINUX, sha256(Buffer.from("something else")));
 
       await assertRefused(release, /cloudflared-linux-amd64: .*digest/);
+    });
+
+    suite("refuses a listed version that is no longer as listed:", () => {
+      /** OLD with one file replaced, and everything published about it in agreement */
+      function replaced(file: string, program: Buffer): FakeRelease {
+        const data = file.endsWith(".tgz") ? tgz("cloudflared", program) : program;
+        return {
+          ...OLD,
+          files: new Map(OLD.files).set(file, data),
+          digests: new Map(OLD.digests).set(file, sha256(data)),
+          notes: new Map(OLD.notes).set(file, sha256(program)),
+        };
+      }
+      /** The list with the entry for OLD changed, as if it had been listed that way */
+      function listedWith(change: (entry: any) => void): void {
+        const list = readList();
+        change(list.releases.find((entry: any) => entry.version === OLD.version));
+        fs.writeFileSync(listPath, JSON.stringify(list));
+      }
+      const last = "cloudflared-windows-386.exe";
+
+      test("a checksum", async () => {
+        const program = Buffer.from(OLD.files.get(last)!);
+        program[0] ^= 1;
+
+        await assertRefused(replaced(last, program), /^Error: cloudflared-windows-386\.exe: sha256 is /);
+      });
+
+      test("the checksum of the program in an archive", async () => {
+        listedWith((entry) => (entry.builds["darwin-arm64"].programSha256 = sha256(Buffer.from("another"))));
+
+        await assertRefused(OLD, /^Error: cloudflared-darwin-arm64\.tgz: programSha256 is /);
+      });
+
+      test("a size", async () => {
+        const program = Buffer.concat([OLD.files.get(LINUX)!, Buffer.from("more")]);
+
+        await assertRefused(replaced(LINUX, program), /^Error: cloudflared-linux-amd64: size is /);
+      });
+
+      test("a file name", async () => {
+        listedWith((entry) => (entry.builds["linux-x64"].asset = "cloudflared-linux-x64"));
+
+        await assertRefused(OLD, /^Error: cloudflared-linux-amd64: asset is /);
+      });
+
+      test("the publication date", async () => {
+        await assertRefused(
+          { ...OLD, publishedAt: "2026-11-04T10:00:00Z" },
+          /^Error: 2026\.11\.0: publishedAt is 2026-11-04T10:00:00Z, but 2026-11-03T10:00:00Z in the list/,
+        );
+      });
+
+      test("the builds", async () => {
+        const asListed = fs.readFileSync(listPath, "utf8");
+        listedWith((entry) => delete entry.builds["linux-ia32"]);
+        await assertRefused(OLD, /^Error: cloudflared-linux-386: 2026\.11\.0 is listed with no build for linux-ia32/);
+
+        fs.writeFileSync(listPath, asListed);
+        listedWith((entry) => (entry.builds["linux-mips"] = { asset: "cloudflared-linux-mips" }));
+        await assertRefused(OLD, /^Error: cloudflared-linux-mips: 2026\.11\.0 has no build for linux-mips/);
+      });
     });
 
     test("cannot make a withdrawn version current", async () => {

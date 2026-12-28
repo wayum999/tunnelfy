@@ -169,7 +169,10 @@ export class CloudflaredService {
 
   /** The user's own cloudflared, else a downloaded copy that has just been checked. */
   async find(): Promise<FindResult> {
-    return (await this.findOwn()) ?? this.findStored();
+    this.stopIfDisposed();
+    const result = (await this.findOwn()) ?? (await this.findStored());
+    this.stopIfDisposed();
+    return result;
   }
 
   /**
@@ -203,7 +206,7 @@ export class CloudflaredService {
     }
   }
 
-  /** Stops a download in progress; none can be started afterwards. */
+  /** Stops a download in progress; `find` and `download` reject from now on. */
   dispose(): void {
     this.lifetime.abort();
   }
@@ -230,6 +233,8 @@ export class CloudflaredService {
     }
     if (stored.state === "match") {
       await this.checkRuns(file, signal);
+      await this.removeOlder();
+      this.stopIfCancelled(signal);
       return copy;
     }
     if (stored.state === "mismatch") {
@@ -281,6 +286,8 @@ export class CloudflaredService {
       await this.confirmStored(file, build.programSha256, signal);
       await this.checkRuns(file, signal);
       this.logger.info(LogComponent.TUNNEL, `Downloaded and checked cloudflared ${release.version}`);
+      await this.removeOlder();
+      this.stopIfCancelled(signal);
       return copy;
     } finally {
       await this.removeQuietly(part);
@@ -347,6 +354,42 @@ export class CloudflaredService {
       this.warn(`The downloaded cloudflared at ${file} would not run (${run.code}); it was left in place`);
       throw new CloudflaredDownloadError("cannot-run", { code: run.code });
     }
+  }
+
+  /**
+   * After a download: keeps the current copy and the first other one in the list that still
+   * matches and is allowed, and removes the other listed ones. Only the program file and its then
+   * empty folder go. What cannot be read or removed is left for a later time.
+   */
+  private async removeOlder(): Promise<void> {
+    let kept = false;
+    for (const release of this.releases.slice(1)) {
+      const build = release.builds[this.systemKey()];
+      if (!build) {
+        continue;
+      }
+      const file = this.storedFile(release.version);
+      const { state } = await this.checkStored(file, build.programSha256);
+      // An unreadable copy is not known to be a bad one
+      if (state === "absent" || state === "unreadable") {
+        continue;
+      }
+      if (state === "match" && !release.withdrawn && !kept) {
+        kept = true;
+        continue;
+      }
+      try {
+        await fs.promises.unlink(file);
+        await fs.promises.rmdir(path.dirname(file));
+      } catch (error) {
+        // In use, or something else is in the folder
+        this.logger.info(LogComponent.TUNNEL, `Left ${path.dirname(file)} for later (${errorCode(error)})`);
+      }
+    }
+  }
+
+  private stopIfDisposed(): void {
+    this.stopIfCancelled(this.lifetime.signal);
   }
 
   private stopIfCancelled(signal: AbortSignal): void {
@@ -464,6 +507,7 @@ export class CloudflaredService {
         withdrawn ??= release.version;
         continue;
       } else {
+        this.stopIfDisposed();
         const run = await this.runVersion(file, STORED_VERSION_TIMEOUT_MS);
         if (run.ok) {
           return {
@@ -580,6 +624,7 @@ export class CloudflaredService {
       if (!(await this.isProgram(candidate)) || (await this.leadsIntoStorage(candidate))) {
         continue;
       }
+      this.stopIfDisposed();
       // Run as it was found, never resolved: /snap/bin/cloudflared resolves to another program
       const run = await this.runVersion(candidate, OWN_VERSION_TIMEOUT_MS);
       const version = run.ok ? reportedVersion(run.output) : undefined;

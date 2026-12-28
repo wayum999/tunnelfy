@@ -1188,3 +1188,185 @@ suite("cloudflared service: download", () => {
     assert.deepStrictEqual(temporaryFiles(), ["young.part"]);
   });
 });
+
+suite("cloudflared service: old copies and dispose", () => {
+  setup(function () {
+    needsPosix(this);
+    makeStoredSandbox();
+  });
+
+  teardown(() => {
+    removeSandbox();
+    assert.deepStrictEqual(unchecked, [], "an unchecked stored file was run");
+  });
+
+  /** The version folders that are left, temporary files aside. */
+  const versions = (): string[] => fs.readdirSync(copiesFolder()).filter((name) => name !== "tmp").sort();
+
+  test("keeps the current copy and the newest other one, and leaves unlisted versions alone", async () => {
+    [OLDER, OLDEST, WITHDRAWN].forEach((version) => store(version));
+    const unlisted = store("2030.1.0", Buffer.from("a newer window's copy"));
+
+    await downloading().download();
+
+    assert.deepStrictEqual(versions(), [OLDER, CURRENT, "2030.1.0"]);
+    assert.strictEqual(fs.readFileSync(unlisted, "utf8"), "a newer window's copy");
+  });
+
+  test("removes old copies when the current one was already there", async () => {
+    [CURRENT, OLDER, OLDEST].forEach((version) => store(version));
+
+    await downloading().download();
+
+    assert.deepStrictEqual(versions(), [OLDER, CURRENT]);
+  });
+
+  test("does not keep a withdrawn or an altered copy in place of a good one", async () => {
+    store(OLDER);
+    store(OLDEST);
+    await downloading({ releases: [release(CURRENT), release(OLDER, true), release(OLDEST)] }).download();
+    assert.deepStrictEqual(versions(), [OLDEST, CURRENT]);
+
+    store(OLDER, Buffer.from("something else"));
+    await downloading().download();
+    assert.deepStrictEqual(versions(), [OLDEST, CURRENT]);
+  });
+
+  test("keeps the good older copy when an altered newer one cannot be removed", async function () {
+    if (process.getuid?.() === 0) {
+      this.skip();
+    }
+    const altered = store(OLDER, Buffer.from("something else"));
+    store(OLDEST);
+    fs.chmodSync(path.dirname(altered), 0o500);
+    try {
+      assert.deepStrictEqual(await downloading().download(), copied());
+
+      assert.deepStrictEqual(versions(), [OLDEST, OLDER, CURRENT]);
+    } finally {
+      fs.chmodSync(path.dirname(altered), 0o700);
+    }
+  });
+
+  test("leaves a copy it cannot read, and keeps another beside it", async () => {
+    unreadable.add(store(OLDER));
+    store(OLDEST);
+    store(WITHDRAWN);
+
+    await downloading().download();
+
+    assert.deepStrictEqual(versions(), [OLDEST, OLDER, CURRENT]);
+  });
+
+  test("removes only the program, not what else is in an old folder", async () => {
+    store(OLDER);
+    store(OLDEST);
+    const note = write(path.join(path.dirname(storedFile(OLDEST)), "note.txt"), "not ours to remove");
+
+    await downloading().download();
+
+    assert.ok(!fs.existsSync(storedFile(OLDEST)));
+    assert.ok(fs.existsSync(note));
+  });
+
+  test("removes nothing when the download fails", async () => {
+    [OLDER, OLDEST, WITHDRAWN].forEach((version) => store(version));
+    served = Buffer.alloc(asset(CURRENT).length, "x");
+
+    await failsAs(downloading().download(), "mismatch");
+
+    assert.deepStrictEqual(versions(), [WITHDRAWN, OLDEST, OLDER]);
+  });
+
+  test("goes by the list's order on a rollback, not by version number", async () => {
+    // This release went back to the oldest version
+    const releases = [release(OLDEST), release(CURRENT), release(OLDER)];
+    store(CURRENT);
+    const outdated = await downloading({ releases }).find();
+    assert.strictEqual(outdated.kind === "found" && outdated.version, CURRENT);
+    assert.strictEqual(outdated.kind === "found" && outdated.outdated, true);
+    store(OLDER);
+    served = asset(OLDEST);
+
+    await downloading({ releases }).download();
+
+    assert.deepStrictEqual(versions(), [OLDEST, CURRENT]);
+  });
+
+  test("rejects find and download after dispose, and runs nothing", async () => {
+    store(CURRENT);
+    const service = downloading();
+
+    service.dispose();
+
+    await failsAs(service.find(), "cancelled");
+    await failsAs(service.download(), "cancelled");
+    assert.deepStrictEqual(calls, []);
+    assert.deepStrictEqual(urls, []);
+  });
+
+  test("runs and returns nothing when disposed during a lookup", async () => {
+    store(CURRENT);
+    const whileHashing: CloudflaredService = downloading({
+      createReadStream: (file) => {
+        whileHashing.dispose();
+        return fs.createReadStream(file);
+      },
+    });
+    await failsAs(whileHashing.find(), "cancelled");
+    assert.deepStrictEqual(calls, []);
+
+    const whileChecking = downloading();
+    duringCheck = () => whileChecking.dispose();
+    await failsAs(whileChecking.find(), "cancelled");
+
+    // The same for the user's own
+    const own = write(path.join(folder("a"), "cloudflared"), "2.0.0");
+    const ownWhileChecking = downloading(onPath(path.dirname(own)));
+    duringCheck = () => ownWhileChecking.dispose();
+    await failsAs(ownWhileChecking.find(), "cancelled");
+  });
+
+  /** Everything under the sandbox but the storage folder: what each entry is and holds. */
+  function outsideStorage(dir = sandbox): string[] {
+    return fs.readdirSync(dir).sort().flatMap((name) => {
+      const file = path.join(dir, name);
+      if (file === storage) {
+        return [];
+      }
+      const stats = fs.lstatSync(file);
+      const holds = stats.isSymbolicLink()
+        ? fs.readlinkSync(file)
+        : stats.isFile()
+          ? fs.readFileSync(file, "utf8")
+          : "";
+      const entry = `${file} ${stats.mode} ${stats.isDirectory() ? "" : stats.mtimeMs} ${holds}`;
+      return stats.isDirectory() ? [entry, ...outsideStorage(file)] : [entry];
+    });
+  }
+
+  test("writes and removes nothing outside its storage folder, succeeding or failing", async () => {
+    const own = write(path.join(folder("home", "bin"), "cloudflared"), "broken");
+    const theirs = write(path.join(folder("home", "other"), "cloudflared"), program(CURRENT));
+    link(theirs, storedFile(CURRENT));
+    store(OLDER, Buffer.from("something else"));
+    [OLDEST, WITHDRAWN].forEach((version) => store(version));
+    const env = { PATH: path.dirname(own), HOME: path.join(sandbox, "home") };
+    const given = { ...env };
+    const before = outsideStorage();
+    const service = downloading({ env });
+
+    await service.find();
+    served = Buffer.from("not it");
+    await failsAs(service.download(), "connection", "INCOMPLETE");
+    served = asset(CURRENT);
+    await service.download();
+    await service.find();
+    fs.writeFileSync(storedFile(CURRENT), "altered");
+    await service.find();
+    service.dispose();
+
+    assert.deepStrictEqual(outsideStorage(), before);
+    assert.deepStrictEqual(env, given);
+  });
+});

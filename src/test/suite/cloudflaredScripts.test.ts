@@ -3,6 +3,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import * as sinon from "sinon";
 import * as zlib from "zlib";
 
 const repoRoot = path.resolve(__dirname, "../../../..");
@@ -92,11 +93,20 @@ suite("cloudflared update command", () => {
   });
 
   /** The command fails, names the file and leaves the list byte for byte as it was. */
-  async function assertRefused(release: FakeRelease, message: RegExp): Promise<void> {
+  async function assertRefused(release: FakeRelease, message: RegExp, overrides: object = {}): Promise<void> {
     const before = fs.readFileSync(listPath, "utf8");
-    await assert.rejects(update(release), message);
+    await assert.rejects(update(release, overrides), message);
     assert.strictEqual(fs.readFileSync(listPath, "utf8"), before);
   }
+
+  /** GitHub's answer about NEW, with its status or the release it describes changed by a test */
+  const answering =
+    (answer: { ok?: boolean; status?: number }, described: (release: any) => object = (release) => release) =>
+    async (url: string, options: { headers: Record<string, string> }) => {
+      const real = await fakes(NEW).fetch(url, options);
+      const release = await real.json();
+      return { ...real, ...answer, json: async () => described(release) };
+    };
 
   setup(async () => {
     folder = fs.mkdtempSync(path.join(os.tmpdir(), "tunnelfy-scripts-"));
@@ -205,6 +215,55 @@ suite("cloudflared update command", () => {
       release.digests.set(MAC, sha256(archive));
 
       await assertRefused(release, /cloudflared-darwin-arm64\.tgz: the archive/);
+    }
+  });
+
+  test("refuses release notes that give two checksums for one file", async () => {
+    // The right one comes last, so it is the one that would win
+    const wrong = `${LINUX}: ${sha256(Buffer.from("something else"))}`;
+    const fetch = answering({}, (release) => ({ ...release, body: `${wrong}\r\n${release.body}` }));
+
+    await assertRefused(NEW, /cloudflared-linux-amd64: the release notes give two different checksums/, { fetch });
+  });
+
+  test("refuses a macOS archive that holds more than the program", async () => {
+    const release = damaged();
+    // The program as published, followed by a second entry where only zeros may follow
+    const program = zlib.gunzipSync(release.files.get(MAC)!).subarray(0, -1024);
+    const archive = zlib.gzipSync(Buffer.concat([program, zlib.gunzipSync(tgz("extra", Buffer.from("x")))]));
+    release.files.set(MAC, archive);
+    release.digests.set(MAC, sha256(archive));
+
+    await assertRefused(release, /cloudflared-darwin-arm64\.tgz: the archive holds more than the program/);
+  });
+
+  test("refuses a release that GitHub does not answer with success", async () => {
+    await assertRefused(NEW, /Release 2026\.12\.2: GitHub answered 404/, {
+      fetch: answering({ ok: false, status: 404 }),
+    });
+  });
+
+  test("refuses a release whose tag is not the version asked for", async () => {
+    const fetch = answering({}, (release) => ({ ...release, tag_name: "2026.12.1" }));
+
+    await assertRefused(NEW, /Release 2026\.12\.2: GitHub's answer does not describe that release/, { fetch });
+  });
+
+  test("refuses a download that was redirected to an address that is not HTTPS", async () => {
+    // The command's own downloader, over a fetch that answers as if it had followed the redirect
+    const redirected = sinon.stub(globalThis, "fetch").callsFake(async (input) => {
+      const file = path.basename(String(input));
+      const body = new Response(NEW.files.get(file)).body;
+      return { ok: true, status: 200, url: `http://downloads.invalid/${file}`, body } as Response;
+    });
+    try {
+      await assertRefused(
+        NEW,
+        /cloudflared-linux-amd64: the download failed: redirected to an address that is not HTTPS/,
+        { download: undefined },
+      );
+    } finally {
+      redirected.restore();
     }
   });
 

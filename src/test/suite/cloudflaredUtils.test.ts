@@ -422,6 +422,26 @@ suite("cloudflared dialogs", () => {
       ]);
     });
 
+    test("an altered copy is reported also when an older copy is used instead", async () => {
+      fixture.store(CURRENT, Buffer.from("something else"));
+      const older = fixture.store(OLDER);
+      fixture.answer = { status: 200, body: program(CURRENT), hold: true };
+
+      assert.strictEqual(await require_(), older);
+
+      assert.deepStrictEqual(messages(), [Messages.CLOUDFLARED_STORED_COPY_CHANGED]);
+    });
+
+    test("an unreadable copy is reported also when an older copy is used instead", async () => {
+      fixture.unreadable.add(fixture.store(CURRENT));
+      const older = fixture.store(OLDER);
+      fixture.answer = { status: 200, body: program(CURRENT), hold: true };
+
+      assert.strictEqual(await require_(), older);
+
+      assert.strictEqual(messages()[0], Messages.CLOUDFLARED_COPY_UNREADABLE("EACCES"));
+    });
+
     test("the unreadable warning comes once per window while actions go on", async () => {
       fixture.unreadable.add(fixture.store(OLDER));
 
@@ -611,6 +631,7 @@ suite("cloudflared dialogs", () => {
       leaveFailuresOpen(DOWNLOAD);
       const first = await failedDownload();
       const own = fixture.ownCloudflared("2024.1.0");
+      fixture.answer = { status: 200, body: program(CURRENT) };
 
       open[0](RETRY);
 
@@ -618,6 +639,21 @@ suite("cloudflared dialogs", () => {
       assert.strictEqual(fixture.urls.length, 1, "downloaded what was already there");
       assert.strictEqual(window.progress.length, 1);
       assert.strictEqual(fixture.statusBar.tooltip, Messages.CLOUDFLARED_FOUND_OWN("2024.1.0", own));
+    });
+
+    test("and then answered with Try Again uses an older copy that can be read again, and replaces it", async () => {
+      const older = fixture.store(OLDER);
+      fixture.unreadable.add(older);
+      leaveFailuresOpen(DOWNLOAD);
+      const first = await failedDownload();
+      fixture.unreadable.clear();
+      fixture.answer = { status: 200, body: program(CURRENT) };
+
+      open[0](RETRY);
+
+      assert.strictEqual(await first.path, older);
+      await until(() => window.progress[1]?.done, "the replacement");
+      assert.strictEqual(window.progress[1].messages[0], Messages.CLOUDFLARED_UPDATING(CURRENT, 0));
     });
 
     test("and then answered with Try Again joins the download a later action started", async () => {

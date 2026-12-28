@@ -347,6 +347,10 @@ Several commands are accessible via the Command Palette (Ctrl+Shift+P / Cmd+Shif
 
 To copy the URL of a quick tunnel, use the copy button on its row in the Quick Tunnels list.
 
+### cloudflared
+
+- `Tunnelfy: Check for cloudflared` - Check which `cloudflared` Tunnelfy uses, and download it or read how to install it if there is none
+
 ## Troubleshooting
 
 ### Common Issues

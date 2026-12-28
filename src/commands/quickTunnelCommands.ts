@@ -6,7 +6,7 @@ import {
 import { Messages } from "../utils/messages";
 import { Logger, LogComponent } from "../utils/logger";
 import { checkAndPromptCloudflared } from '../utils/cloudflaredUtils';
-import { CloudflaredNotFoundError, StopResult } from "../services/cloudflared";
+import { CloudflaredNotFoundError, ExplainedStartError, StopResult } from "../services/cloudflared";
 
 /**
  * Tells the user what a quick-tunnel stop actually did; the "stopped" message
@@ -92,35 +92,26 @@ export function registerQuickTunnelCommands(
           return;
         }
 
-        // Check if input is a port number or a full URL
-        let portNumber: number | undefined;
-
+        // Only this parsing decides whether the input is a URL; a failed start is handled below
+        let target: number | string = portInput;
         try {
-          // Try to parse as URL first
           new URL(portInput);
-          // If it's a valid URL, pass it directly to the quick tunnel provider
-          logger.info(
-            LogComponent.COMMAND,
-            `Creating quick tunnel${name ? ` "${name}"` : ""} with URL ${portInput}`,
-          );
-          await quickTunnelProvider.addQuickTunnel(portInput as any, name);
-          return;
-        } catch (error) {
-          // Not a valid URL, try to parse as port number
-          portNumber = parseInt(portInput, 10);
-          if (isNaN(portNumber) || portNumber < 1 || portNumber > 65535) {
+        } catch {
+          target = parseInt(portInput, 10);
+          if (isNaN(target) || target < 1 || target > 65535) {
             return;
           }
         }
 
-        // Only proceed with tunnel creation if we have both inputs
         // Only pass the name if it's not empty
-        const tunnelName = name?.trim() || undefined;
+        const tunnelName = name.trim() || undefined;
         logger.info(
           LogComponent.COMMAND,
-          `Creating quick tunnel${tunnelName ? ` "${tunnelName}"` : ""} on port ${portNumber}`,
+          `Creating quick tunnel${tunnelName ? ` "${tunnelName}"` : ""} ${
+            typeof target === "number" ? "on port" : "with URL"
+          } ${target}`,
         );
-        await quickTunnelProvider.addQuickTunnel(portNumber, tunnelName);
+        await quickTunnelProvider.addQuickTunnel(target, tunnelName);
       } catch (error: unknown) {
         // The user has declined, or has already been told why there is no cloudflared
         if (error instanceof CloudflaredNotFoundError) {
@@ -133,7 +124,9 @@ export function registerQuickTunnelCommands(
           `Failed to create quick tunnel: ${errorMessage}`,
           error,
         );
-        Messages.showError(Messages.ERROR_GENERIC(errorMessage));
+        if (!(error instanceof ExplainedStartError)) {
+          Messages.showError(Messages.ERROR_GENERIC(errorMessage));
+        }
       }
     }),
   );

@@ -1,7 +1,9 @@
 import * as assert from 'assert';
+import * as cp from 'child_process';
 import * as sinon from 'sinon';
 import * as vscode from 'vscode';
 import { Messages } from '../../utils/messages';
+import { CloudflareApiService } from '../../services/cloudflareApi';
 
 suite('Messages Test Suite', () => {
     let showInfoStub: sinon.SinonStub;
@@ -148,14 +150,8 @@ suite('Messages Test Suite', () => {
     test('Error message objects are correctly formatted', () => {
         const error = new Error('Test error');
         
-        // Test error object format
-        const errorProfileObj = Messages.ERROR_CREATE_PROFILE(error);
-        assert.strictEqual(errorProfileObj.message, 'Failed to create profile');
-        assert.strictEqual(errorProfileObj.detail, error.toString());
-        
-        const errorTunnelObj = Messages.ERROR_CREATE_TUNNEL(error);
-        assert.strictEqual(errorTunnelObj.message, 'Failed to create tunnel');
-        assert.strictEqual(errorTunnelObj.detail, error.toString());
+        assert.strictEqual(Messages.ERROR_CREATE_PROFILE(error), 'Failed to create profile: Test error');
+        assert.strictEqual(Messages.ERROR_CREATE_TUNNEL(error), 'Failed to create tunnel: Test error');
     });
 
     test('Service path messages are correctly formatted', () => {
@@ -338,12 +334,152 @@ suite('Messages Test Suite', () => {
         await Messages.showError(messageObj, actionItem);
         
         sinon.assert.calledOnce(showErrorStub);
-        sinon.assert.calledWith(
-            showErrorStub, 
-            messageObj.message, 
-            { detail: messageObj.detail }, 
-            actionItem
-        );
+        sinon.assert.calledWithExactly(showErrorStub, 'Test error message. Test error details', actionItem);
+    });
+
+    /** Everything handed to VS Code for one error message: the text and nothing hidden behind it */
+    async function onScreen(message: Parameters<typeof Messages.showError>[0]): Promise<unknown[]> {
+        await Messages.showError(message);
+        return showErrorStub.lastCall.args;
+    }
+
+    test('every failed action says why, on screen', async () => {
+        const cases: [(error: unknown) => string, string][] = [
+            [Messages.ERROR_CREATE_PROFILE, 'Failed to create profile'],
+            [Messages.ERROR_UPDATE_API_KEY, 'Failed to update API key'],
+            [Messages.ERROR_DELETE_PROFILE, 'Failed to delete profile'],
+            [Messages.ERROR_SET_ACTIVE_PROFILE, 'Failed to set active profile'],
+            [Messages.ERROR_CREATE_TUNNEL, 'Failed to create tunnel'],
+            [Messages.ERROR_DELETE_TUNNEL, 'Failed to delete tunnel'],
+            [Messages.ERROR_START_TUNNEL, 'Failed to start tunnel'],
+            [Messages.ERROR_STOP_TUNNEL, 'Failed to stop tunnel'],
+            [Messages.ERROR_COPY_TOKEN, 'Failed to copy token'],
+            [Messages.ERROR_COPY_URL, 'Failed to copy tunnel URL'],
+            [Messages.ERROR_GENERATE_DOCKER_COMPOSE, 'Failed to generate Docker Compose file'],
+            [Messages.ERROR_GENERATE_SYSTEM_SERVICE, 'Failed to generate system service file'],
+            [Messages.ERROR_GENERATE_SERVICE, 'Failed to generate service file'],
+            [Messages.ERROR_GENERIC, 'An error occurred'],
+            [Messages.ERROR_REFRESH_TUNNELS, 'Failed to refresh tunnel list'],
+            [Messages.TUNNEL_LIST_FAILED, 'Could not load tunnels from Cloudflare'],
+        ];
+        for (const [factory, what] of cases) {
+            assert.deepStrictEqual(await onScreen(factory(new Error('boom'))), [`${what}: boom`]);
+        }
+    });
+
+    test('a reason has no "Error: " in front of it, and an empty one is left out', async () => {
+        assert.deepStrictEqual(await onScreen(Messages.ERROR_GENERIC('Error: boom')), ['An error occurred: boom']);
+        assert.deepStrictEqual(await onScreen(Messages.ERROR_GENERIC(new Error('Error: boom'))), ['An error occurred: boom']);
+        assert.deepStrictEqual(await onScreen(Messages.ERROR_CREATE_TUNNEL(new Error())), ['Failed to create tunnel']);
+    });
+
+    test('advice follows its message as a sentence, on screen', async () => {
+        const cases: [Parameters<typeof Messages.showError>[0], string][] = [
+            [
+                Messages.QUICK_TUNNEL_CONNECTION_ERROR,
+                'Failed to connect to Cloudflare. Please check your internet connection and try again.',
+            ],
+            [
+                Messages.QUICK_TUNNEL_RATE_LIMIT,
+                'Rate limit exceeded for quick tunnels. Please wait a few minutes before trying again. ' +
+                    'Cloudflare limits the number of quick tunnels you can create in a short time period.',
+            ],
+            [
+                Messages.QUICK_TUNNEL_PORT_IN_USE(8080),
+                'Port 8080 is already in use. Another application or tunnel might be using this port. ' +
+                    'Please choose a different port.',
+            ],
+            [
+                Messages.TUNNEL_STOP_FAILED('web', 'kill-error: EPERM'),
+                'Failed to stop tunnel "web". Reason: kill-error: EPERM',
+            ],
+        ];
+        for (const [message, expected] of cases) {
+            assert.deepStrictEqual(await onScreen(message), [expected]);
+        }
+    });
+
+    // Errors raised by the runtime itself, so that the text they quote is the real one. The values
+    // are made up.
+    suite('a reason that may hold a secret is not shown', () => {
+        const thrownBy = async (action: () => unknown): Promise<Error> => {
+            try {
+                await action();
+            } catch (error) {
+                return error as Error;
+            }
+            return assert.fail('nothing was thrown');
+        };
+
+        const apiService = () =>
+            new CloudflareApiService({} as vscode.ExtensionContext, {
+                getActiveProfile: async () => 'profile',
+                getProfileAccountId: async () => '0123456789abcdef0123456789abcdef',
+            } as any);
+
+        /** `secret` is in the error, and the screen has the headline alone */
+        async function assertWithheld(
+            error: Error,
+            secret: string,
+            factory: (error: unknown) => string,
+            headline: string,
+        ): Promise<void> {
+            assert.ok(error.message.includes(secret), `the error does not quote it: ${error.message}`);
+            assert.deepStrictEqual(await onScreen(factory(error)), [headline]);
+        }
+
+        test('an API key that cannot be sent as a header', async () => {
+            const api = apiService();
+            await api.setApiKey('made-up\nkey');
+            // Refused before anything is sent
+            const error = await thrownBy(() => api.listAccounts());
+            await assertWithheld(error, 'made-up', Messages.ERROR_CREATE_PROFILE, 'Failed to create profile');
+        });
+
+        test('a token in a response that is not JSON', async () => {
+            sinon.stub(globalThis, 'fetch').resolves(
+                new Response('{"result":SECRETTOKEN}', { headers: { 'content-type': 'application/json' } }),
+            );
+            const api = apiService();
+            await api.setApiKey('made-up-key');
+            const error = await thrownBy(() => api.getTunnelToken('tunnel-id'));
+            await assertWithheld(error, 'SECRET', Messages.ERROR_COPY_TOKEN, 'Failed to copy token');
+        });
+
+        test('a token the child process environment refuses', async () => {
+            // Refused before anything is started
+            const error = await thrownBy(() =>
+                cp.spawn(process.execPath, [], { env: { TUNNEL_TOKEN: 'made-up-token\u0000' } }),
+            );
+            await assertWithheld(error, 'made-up-token', Messages.ERROR_START_TUNNEL, 'Failed to start tunnel');
+        });
+
+        const quoted: [string, string][] = [
+            ['a tunnel token', 'eyJhIjoiMTIzIn0'],
+            ['a key as long as an API token', 'k'.repeat(37)],
+            ['a password in a URL', 'http://me:hunter2@localhost:8080'],
+            ['a short Bearer header', 'Bearer abc'],
+        ];
+        for (const [name, secret] of quoted) {
+            test(`${name}, wherever it is quoted`, async () => {
+                await assertWithheld(
+                    new Error(`refused: ${secret}`),
+                    secret,
+                    Messages.ERROR_GENERATE_SERVICE,
+                    'Failed to generate service file',
+                );
+                assert.deepStrictEqual(await onScreen(Messages.ERROR_GENERIC(`refused: ${secret}`)), ['An error occurred']);
+            });
+        }
+
+        test('the ids in a request that timed out are still shown', async () => {
+            const reason =
+                'Cloudflare API request timed out after 15s: GET /accounts/0123456789abcdef0123456789abcdef' +
+                '/cfd_tunnel/123e4567-e89b-12d3-a456-426614174000/token';
+            assert.deepStrictEqual(await onScreen(Messages.ERROR_COPY_TOKEN(new Error(reason))), [
+                `Failed to copy token: ${reason}`,
+            ]);
+        });
     });
 
     test('showModal method calls vscode.window.showWarningMessage with modal option', async () => {

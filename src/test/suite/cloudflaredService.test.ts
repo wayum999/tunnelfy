@@ -4,6 +4,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import * as sinon from "sinon";
 import { PassThrough, Writable } from "stream";
 import * as zlib from "zlib";
 import {
@@ -153,6 +154,38 @@ suite("cloudflared service: the user's own cloudflared", () => {
     );
     assertFound(await service({ knownFolders }).find(), known, "folder", "3.0.0");
     assert.deepStrictEqual(calls, [first, second, known]);
+  });
+
+  // The other tests give their own PATH and folders; the next two leave both to the service
+  test("searches the process's PATH when none is given", async () => {
+    const own = write(path.join(folder("a"), "cloudflared"), "1.0.0");
+    const before = process.env.PATH;
+    process.env.PATH = path.dirname(own);
+    try {
+      const result = await service({ env: undefined, knownFolders: undefined }).find();
+
+      assertFound(result, own, "path", "1.0.0");
+    } finally {
+      process.env.PATH = before;
+    }
+  });
+
+  test("searches the system's install folders when none are given", async () => {
+    // As Windows, whose install folders come from the environment and so can be in the sandbox
+    const own = write(path.join(folder("programs", "cloudflared"), "cloudflared.exe"), "3.0.0");
+    const before = process.env.ProgramFiles;
+    process.env.ProgramFiles = folder("programs");
+    try {
+      const result = await service({ platform: "win32", env: undefined, knownFolders: undefined }).find();
+
+      assertFound(result, own, "folder", "3.0.0");
+    } finally {
+      if (before === undefined) {
+        delete process.env.ProgramFiles;
+      } else {
+        process.env.ProgramFiles = before;
+      }
+    }
   });
 
   test("ignores empty and relative PATH entries", async () => {
@@ -873,6 +906,20 @@ suite("cloudflared service: the downloaded copy", () => {
     assert.strictEqual(checkOptions[0].shell, false);
   });
 
+  test("ends a version check that hangs with SIGKILL, for a stored copy and the user's own", async () => {
+    store(CURRENT);
+    await checking().find();
+    const own = write(path.join(folder("a"), "cloudflared"), "2.0.0");
+    await checking(onPath(path.dirname(own))).find();
+
+    // A program that ignores SIGTERM would hold up the lookup for as long as it runs
+    assert.deepStrictEqual(calls, [storedFile(CURRENT), own]);
+    assert.deepStrictEqual(
+      checkOptions.map((options) => [options.timeout, options.killSignal]),
+      [[30_000, "SIGKILL"], [10_000, "SIGKILL"]],
+    );
+  });
+
   test("comes after the user's own", async () => {
     store(CURRENT);
     const own = write(path.join(folder("a"), "cloudflared"), "2.0.0");
@@ -1102,6 +1149,18 @@ suite("cloudflared service: download", () => {
     await failsAs(downloading({ createWriteStream: full }).download(), "disk-full");
 
     assert.ok(!isStored());
+  });
+
+  test("says the disk is full when it cannot make a folder for the copy", async () => {
+    const full = Object.assign(new Error("full"), { code: "ENOSPC" });
+    const mkdir = sinon.stub(fs.promises, "mkdir").rejects(full);
+    try {
+      await failsAs(downloading().download(), "disk-full", "ENOSPC");
+    } finally {
+      mkdir.restore();
+    }
+
+    assert.deepStrictEqual(urls, []);
   });
 
   test("says it cannot write to a storage path that is a file", async () => {

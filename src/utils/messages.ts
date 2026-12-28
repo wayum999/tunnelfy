@@ -6,6 +6,24 @@ import type { CloudflaredDownloadErrorKind } from "../services/cloudflared/cloud
 const CLOUDFLARED_NEEDED = "Tunnelfy needs cloudflared, and it was not found.";
 
 /**
+ * Text that must not reach the screen: a Bearer header holds the API key; an env value refused for
+ * a null byte is the tunnel token; "eyJ" begins a tunnel token; an API key is a run of 37 or more
+ * characters, longer than any id; and a URL may carry a password.
+ */
+const MAY_HOLD_SECRET =
+  /Bearer |without null bytes|eyJ[A-Za-z0-9+\/_-]{8}|[A-Za-z0-9_-]{37}|\/\/[^\s\/]*@/;
+
+/** What failed, and why when the reason is safe to show. */
+function failed(what: string, error: unknown): string {
+  // A JSON parse error quotes the response it could not read, which may be the token itself
+  if (error instanceof Error && error.name === "SyntaxError") {
+    return what;
+  }
+  const reason = (error instanceof Error ? error.message : String(error)).replace(/^(Error: )+/, "");
+  return reason && !MAY_HOLD_SECRET.test(reason) ? `${what}: ${reason}` : what;
+}
+
+/**
  * Centralized message management for the extension
  * All user-facing messages should be defined and managed here
  */
@@ -54,9 +72,9 @@ export class Messages {
   static readonly NO_TUNNEL_URL = "No tunnel URL available";
   static readonly TUNNELS_REFRESHED = "Tunnel list has been refreshed.";
   static readonly TUNNEL_LIST_FAILED = (error: unknown) =>
-    `Could not load tunnels from Cloudflare: ${error instanceof Error ? error.message : String(error)}`;
+    failed("Could not load tunnels from Cloudflare", error);
   static readonly ERROR_REFRESH_TUNNELS = (error: unknown) =>
-    `Failed to refresh tunnel list: ${error instanceof Error ? error.message : String(error)}`;
+    failed("Failed to refresh tunnel list", error);
 
   // Quick Tunnel Messages
   static readonly QUICK_TUNNEL_STARTING = (
@@ -240,62 +258,34 @@ export class Messages {
   static readonly TOKEN_COPY_CANCELLED = "Token copy cancelled by user";
 
   // Error Messages
-  static readonly ERROR_CREATE_PROFILE = (error: any) => ({
-    message: "Failed to create profile",
-    detail: String(error),
-  });
-  static readonly ERROR_UPDATE_API_KEY = (error: any) => ({
-    message: "Failed to update API key",
-    detail: String(error),
-  });
-  static readonly ERROR_DELETE_PROFILE = (error: any) => ({
-    message: "Failed to delete profile",
-    detail: String(error),
-  });
-  static readonly ERROR_SET_ACTIVE_PROFILE = (error: any) => ({
-    message: "Failed to set active profile",
-    detail: String(error),
-  });
-  static readonly ERROR_CREATE_TUNNEL = (error: any) => ({
-    message: "Failed to create tunnel",
-    detail: String(error),
-  });
-  static readonly ERROR_DELETE_TUNNEL = (error: any) => ({
-    message: "Failed to delete tunnel",
-    detail: String(error),
-  });
-  static readonly ERROR_START_TUNNEL = (error: any) => ({
-    message: "Failed to start tunnel",
-    detail: String(error),
-  });
-  static readonly ERROR_STOP_TUNNEL = (error: any) => ({
-    message: "Failed to stop tunnel",
-    detail: String(error),
-  });
-  static readonly ERROR_COPY_TOKEN = (error: any) => ({
-    message: "Failed to copy token",
-    detail: String(error),
-  });
-  static readonly ERROR_COPY_URL = (error: any) => ({
-    message: "Failed to copy tunnel URL",
-    detail: String(error),
-  });
-  static readonly ERROR_GENERATE_DOCKER_COMPOSE = (error: any) => ({
-    message: "Failed to generate Docker Compose file",
-    detail: String(error),
-  });
-  static readonly ERROR_GENERATE_SYSTEM_SERVICE = (error: any) => ({
-    message: "Failed to generate system service file",
-    detail: String(error),
-  });
-  static readonly ERROR_GENERATE_SERVICE = (error: any) => ({
-    message: "Failed to generate service file",
-    detail: String(error),
-  });
-  static readonly ERROR_GENERIC = (error: any) => ({
-    message: "An error occurred",
-    detail: String(error),
-  });
+  static readonly ERROR_CREATE_PROFILE = (error: unknown) =>
+    failed("Failed to create profile", error);
+  static readonly ERROR_UPDATE_API_KEY = (error: unknown) =>
+    failed("Failed to update API key", error);
+  static readonly ERROR_DELETE_PROFILE = (error: unknown) =>
+    failed("Failed to delete profile", error);
+  static readonly ERROR_SET_ACTIVE_PROFILE = (error: unknown) =>
+    failed("Failed to set active profile", error);
+  static readonly ERROR_CREATE_TUNNEL = (error: unknown) =>
+    failed("Failed to create tunnel", error);
+  static readonly ERROR_DELETE_TUNNEL = (error: unknown) =>
+    failed("Failed to delete tunnel", error);
+  static readonly ERROR_START_TUNNEL = (error: unknown) =>
+    failed("Failed to start tunnel", error);
+  static readonly ERROR_STOP_TUNNEL = (error: unknown) =>
+    failed("Failed to stop tunnel", error);
+  static readonly ERROR_COPY_TOKEN = (error: unknown) =>
+    failed("Failed to copy token", error);
+  static readonly ERROR_COPY_URL = (error: unknown) =>
+    failed("Failed to copy tunnel URL", error);
+  static readonly ERROR_GENERATE_DOCKER_COMPOSE = (error: unknown) =>
+    failed("Failed to generate Docker Compose file", error);
+  static readonly ERROR_GENERATE_SYSTEM_SERVICE = (error: unknown) =>
+    failed("Failed to generate system service file", error);
+  static readonly ERROR_GENERATE_SERVICE = (error: unknown) =>
+    failed("Failed to generate service file", error);
+  static readonly ERROR_GENERIC = (error: unknown) =>
+    failed("An error occurred", error);
 
   static readonly DOCKER_COMPOSE_GENERATED = (filePath: string) =>
     filePath === "New untitled files"
@@ -335,18 +325,19 @@ export class Messages {
     return await vscode.window.showWarningMessage(message, ...items);
   }
 
+  /**
+   * Never modal, and VS Code shows `detail` only in a modal dialog, so the advice goes into the
+   * message itself.
+   */
   static async showError(
     messageObj: { message: string; detail?: string } | string,
     ...items: string[]
   ): Promise<string | undefined> {
-    if (typeof messageObj === "string") {
-      return await vscode.window.showErrorMessage(messageObj, ...items);
-    }
-    return await vscode.window.showErrorMessage(
-      messageObj.message,
-      { detail: messageObj.detail },
-      ...items,
-    );
+    const text =
+      typeof messageObj === "string"
+        ? messageObj
+        : [messageObj.message, messageObj.detail].filter(Boolean).join(". ");
+    return await vscode.window.showErrorMessage(text, ...items);
   }
 
   static async showModal(

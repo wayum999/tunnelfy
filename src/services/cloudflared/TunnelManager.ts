@@ -31,6 +31,21 @@ export class CloudflaredNotFoundError extends Error {
 }
 
 /**
+ * Logs why a start failed. After a declined cloudflared dialog this is only a warning:
+ * an error line opens the Output panel, which would look like one more error.
+ */
+export function logStartFailure(logger: Logger, component: LogComponent, message: string, error: unknown): void {
+  if (error instanceof CloudflaredNotFoundError) {
+    logger.warn(component, message);
+  } else {
+    logger.error(component, message);
+  }
+}
+
+/** A failed start for which the user has already been shown an error message */
+export class ExplainedStartError extends Error {}
+
+/**
  * Interface representing a Cloudflare tunnel's data structure
  */
 export interface CloudflareTunnel {
@@ -89,7 +104,11 @@ export function buildTunnelRunInvocation(
   };
 }
 
-const QUICK_TUNNEL_URL = /https:\/\/[a-zA-Z0-9-]+\.trycloudflare\.com/;
+/**
+ * A quick tunnel's public address in cloudflared's output. api.trycloudflare.com is
+ * Cloudflare's own service, named in the error when a request to it fails, never a tunnel.
+ */
+const QUICK_TUNNEL_URL = /https:\/\/(?!api\.trycloudflare\.com)[a-zA-Z0-9-]+\.trycloudflare\.com/;
 
 /** Types of events that can be emitted by the tunnel manager */
 export type TunnelEventType = "start" | "stop" | "error" | "status";
@@ -155,7 +174,8 @@ export class TunnelManager {
     this.registry =
       registry ??
       new TunnelProcessRegistry({ memento: context.globalState, logger });
-    this.quickTunnelUrlTimeoutMs = options.quickTunnelUrlTimeoutMs ?? 15000;
+    // Longer than cloudflared's own 15 second request limit, so that it gives up first and says why
+    this.quickTunnelUrlTimeoutMs = options.quickTunnelUrlTimeoutMs ?? 20000;
     this.registrySubscription = this.registry.onDidChange((event) =>
       this.onRegistryEvent(event),
     );
@@ -399,7 +419,7 @@ export class TunnelManager {
 
       return owned.child;
     } catch (error) {
-      this.logger.error(LogComponent.TUNNEL, `Failed to run tunnel: ${error}`);
+      logStartFailure(this.logger, LogComponent.TUNNEL, `Failed to run tunnel: ${error}`, error);
       throw error;
     } finally {
       // Once started, the registry's ownership blocks a second start instead
@@ -578,7 +598,8 @@ export class TunnelManager {
    * @param portOrUrl Local port number or full URL to tunnel (e.g., "http://localhost:8080" or "http://127.0.0.1:3000")
    * @param name Optional name for the tunnel
    * @returns Object containing local and tunnel URLs and the tunnel id
-   * @throws Error if quick tunnel creation fails; the attempt's own child is stopped first
+   * @throws Error if quick tunnel creation fails; the attempt's own child is stopped first.
+   * It is an ExplainedStartError when an error message has already been shown
    */
   async createQuickTunnel(
     portOrUrl: number | string,
@@ -691,7 +712,8 @@ export class TunnelManager {
             LogComponent.TUNNEL,
             `Error output from cloudflared:\n${errorBuffer}`,
           );
-          if (errorBuffer.includes("429 Too Many Requests")) {
+          // cloudflared 2026.12.2 gives the status as a number, earlier versions as "429 Too Many Requests"
+          if (/429 Too Many Requests|provisioning failed with status 429/.test(errorBuffer)) {
             fail(new Error("Rate limit exceeded for quick tunnels"), Messages.QUICK_TUNNEL_RATE_LIMIT);
             return;
           }
@@ -699,7 +721,10 @@ export class TunnelManager {
             fail(new Error(`Port ${port} is already in use`), Messages.QUICK_TUNNEL_PORT_IN_USE(port));
             return;
           }
+          // cloudflared begins every failed request to Cloudflare's service with the first of
+          // these, whatever the cause: no such host, a timeout, a certificate error
           if (
+            errorBuffer.includes("failed to request quick Tunnel") ||
             errorBuffer.includes("connection refused") ||
             errorBuffer.includes("cannot connect to")
           ) {
@@ -797,11 +822,9 @@ export class TunnelManager {
       if (failureMessage) {
         Messages.showError(failureMessage);
       }
-      this.logger.error(
-        LogComponent.TUNNEL,
-        `Failed to create quick tunnel: ${error}`,
-      );
-      throw error;
+      logStartFailure(this.logger, LogComponent.TUNNEL, `Failed to create quick tunnel: ${error}`, error);
+      // The caller must not add a second message to the one shown above
+      throw failureMessage ? new ExplainedStartError((error as Error).message) : error;
     }
   }
 

@@ -16,4 +16,5 @@ export {
   type TunnelEvent,
   type TunnelEventType,
   CloudflaredNotFoundError,
+  ExplainedStartError,
 } from "./TunnelManager";

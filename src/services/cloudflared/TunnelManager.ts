@@ -30,6 +30,9 @@ export class CloudflaredNotFoundError extends Error {
   }
 }
 
+/** A failed start for which the user has already been shown an error message */
+export class ExplainedStartError extends Error {}
+
 /**
  * Interface representing a Cloudflare tunnel's data structure
  */
@@ -582,7 +585,8 @@ export class TunnelManager {
    * @param portOrUrl Local port number or full URL to tunnel (e.g., "http://localhost:8080" or "http://127.0.0.1:3000")
    * @param name Optional name for the tunnel
    * @returns Object containing local and tunnel URLs and the tunnel id
-   * @throws Error if quick tunnel creation fails; the attempt's own child is stopped first
+   * @throws Error if quick tunnel creation fails; the attempt's own child is stopped first.
+   * It is an ExplainedStartError when an error message has already been shown
    */
   async createQuickTunnel(
     portOrUrl: number | string,
@@ -695,7 +699,8 @@ export class TunnelManager {
             LogComponent.TUNNEL,
             `Error output from cloudflared:\n${errorBuffer}`,
           );
-          if (errorBuffer.includes("429 Too Many Requests")) {
+          // cloudflared 2026.12.2 gives the status as a number, earlier versions as "429 Too Many Requests"
+          if (/429 Too Many Requests|provisioning failed with status 429/.test(errorBuffer)) {
             fail(new Error("Rate limit exceeded for quick tunnels"), Messages.QUICK_TUNNEL_RATE_LIMIT);
             return;
           }
@@ -808,7 +813,8 @@ export class TunnelManager {
         LogComponent.TUNNEL,
         `Failed to create quick tunnel: ${error}`,
       );
-      throw error;
+      // The caller must not add a second message to the one shown above
+      throw failureMessage ? new ExplainedStartError((error as Error).message) : error;
     }
   }
 

@@ -4,10 +4,12 @@
  * cloudflared versions Tunnelfy releases have used. No checksum in it is typed by hand.
  *
  *   npm run cloudflared:update -- <version>
+ *   npm run cloudflared:update -- --withdraw <version>
  *
- * The command downloads every build of that release into a fresh temporary folder, compares each
+ * The first form downloads every build of that release into a fresh temporary folder, compares each
  * one with what Cloudflare publishes about it, and writes the list only when all of them agree.
- * Nothing it downloads is ever executed.
+ * Nothing it downloads is ever executed. The second marks a listed version as unsafe, so that
+ * Tunnelfy never runs it; it downloads nothing. No entry is ever removed.
  */
 const crypto = require("crypto");
 const fs = require("fs");
@@ -36,6 +38,19 @@ const BUILDS = {
 
 function sha256(data) {
   return crypto.createHash("sha256").update(data).digest("hex");
+}
+
+function assertVersion(version) {
+  if (typeof version !== "string" || !VERSION_PATTERN.test(version)) {
+    throw new Error(`"${version}" is not a cloudflared version such as 2026.12.2`);
+  }
+}
+
+/** Orders versions by their numbers, so that 2026.9.1 comes before 2026.11.0. */
+function compareVersions(a, b) {
+  const left = a.split(".").map(Number);
+  const right = b.split(".").map(Number);
+  return left[0] - right[0] || left[1] - right[1] || left[2] - right[2];
 }
 
 /** The `<file>: <sha256>` lines of the release notes. */
@@ -172,10 +187,11 @@ async function updateCloudflared({
   download = downloadFile,
   log = console.log,
 }) {
-  if (typeof version !== "string" || !VERSION_PATTERN.test(version)) {
-    throw new Error(`"${version}" is not a cloudflared version such as 2026.12.2`);
-  }
+  assertVersion(version);
   const list = readList(listPath);
+  if (list.releases.some((entry) => entry.version === version && entry.withdrawn)) {
+    throw new Error(`${version} is withdrawn and cannot be made current again`);
+  }
   const release = await readRelease(version, fetchFn);
   const notes = checksumsInNotes(release.body);
 
@@ -190,19 +206,48 @@ async function updateCloudflared({
     fs.rmSync(folder, { recursive: true, force: true });
   }
 
-  list.releases = [{ version, publishedAt: release.published_at, builds }, ...list.releases];
+  const others = list.releases.filter((entry) => entry.version !== version);
+  list.releases = [{ version, publishedAt: release.published_at, builds }, ...others];
   writeList(listPath, list);
   log(`cloudflared ${version} is now the current version.`);
 }
 
-async function main(args) {
-  if (args.length !== 1) {
-    throw new Error("Usage: npm run cloudflared:update -- <version>");
+/** Marks a listed version as unsafe and names the older ones that are still allowed. */
+function withdrawCloudflared({ version, listPath = LIST_PATH, log = console.log }) {
+  assertVersion(version);
+  const list = readList(listPath);
+  const position = list.releases.findIndex((entry) => entry.version === version);
+  if (position < 0) {
+    throw new Error(`${version} is not in the list`);
   }
-  await updateCloudflared({ version: args[0] });
+  if (position === 0) {
+    throw new Error(`${version} is the current version: move to a newer one first`);
+  }
+  list.releases[position].withdrawn = true;
+  writeList(listPath, list);
+
+  log(`cloudflared ${version} is now withdrawn.`);
+  const older = list.releases
+    .filter((entry) => !entry.withdrawn && compareVersions(entry.version, version) < 0)
+    .map((entry) => entry.version);
+  log(
+    older.length === 0
+      ? "No older listed version is still allowed."
+      : `Older versions that are still allowed: ${older.join(", ")}. Withdraw each one that has the flaw.`,
+  );
 }
 
-module.exports = { BUILDS, updateCloudflared };
+async function main(args, options = {}) {
+  if (args.length === 2 && args[0] === "--withdraw") {
+    withdrawCloudflared({ ...options, version: args[1] });
+  } else if (args.length === 1 && !args[0].startsWith("-")) {
+    await updateCloudflared({ ...options, version: args[0] });
+  } else {
+    throw new Error("Usage: npm run cloudflared:update -- <version> | --withdraw <version>");
+  }
+}
+
+module.exports = { BUILDS, updateCloudflared, withdrawCloudflared, main };
 
 if (require.main === module) {
   main(process.argv.slice(2)).catch((error) => {

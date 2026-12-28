@@ -232,6 +232,104 @@ suite("cloudflared update command", () => {
     assert.strictEqual(fs.readFileSync(listPath, "utf8"), before);
   });
 
+  suite("withdrawal and re-adding", () => {
+    // Added after OLD in an order that differs from the order of their numbers
+    const OLDEST = fakeRelease("2026.9.1", "2026-09-02T10:00:00Z");
+    const MIDDLE = fakeRelease("2026.10.0", "2026-10-06T10:00:00Z");
+    let output: string[];
+
+    const listed = () => readList().releases.map((entry: any) => entry.version);
+    const run = (args: string[], overrides: object = {}) =>
+      updater.main(args, {
+        listPath,
+        log: (line: string) => output.push(line),
+        fetch: async () => assert.fail("withdrawing asked GitHub"),
+        download: async () => assert.fail("withdrawing downloaded a file"),
+        ...overrides,
+      });
+
+    async function assertCommandRefused(args: string[], message: RegExp): Promise<void> {
+      const before = fs.readFileSync(listPath, "utf8");
+      await assert.rejects(run(args), message);
+      assert.strictEqual(fs.readFileSync(listPath, "utf8"), before);
+    }
+
+    setup(async () => {
+      output = [];
+      await update(OLDEST);
+      await update(MIDDLE);
+      await update(NEW);
+      assert.deepStrictEqual(listed(), ["2026.12.2", "2026.10.0", "2026.9.1", "2026.11.0"]);
+    });
+
+    test("marks only the named version and prints the older ones still allowed", async () => {
+      const before = readList().releases;
+
+      await run(["--withdraw", "2026.11.0"]);
+
+      const after = readList().releases;
+      assert.deepStrictEqual(
+        after,
+        before.map((entry: any) => (entry.version === "2026.11.0" ? { ...entry, withdrawn: true } : entry)),
+      );
+      assert.ok(output.includes(
+        "Older versions that are still allowed: 2026.10.0, 2026.9.1. Withdraw each one that has the flaw.",
+      ), output.join("\n"));
+    });
+
+    test("does not name a version that is already withdrawn", async () => {
+      await run(["--withdraw", "2026.9.1"]);
+      assert.ok(output.includes("No older listed version is still allowed."), output.join("\n"));
+
+      output = [];
+      await run(["--withdraw", "2026.11.0"]);
+
+      assert.ok(output.some((line) => line.startsWith("Older versions that are still allowed: 2026.10.0.")));
+      assert.deepStrictEqual(
+        readList().releases.map((entry: any) => Boolean(entry.withdrawn)),
+        [false, false, true, true],
+      );
+    });
+
+    test("refuses to withdraw the current version", async () => {
+      await assertCommandRefused(["--withdraw", "2026.12.2"], /2026\.12\.2 is the current version/);
+    });
+
+    test("refuses to withdraw a version that is not listed", async () => {
+      await assertCommandRefused(["--withdraw", "2026.8.0"], /2026\.8\.0 is not in the list/);
+    });
+
+    test("refuses arguments it does not know", async () => {
+      for (const args of [[], ["--withdraw"], ["--help"], ["2026.12.2", "2026.11.0"]]) {
+        await assertCommandRefused(args, /Usage/);
+      }
+    });
+
+    test("keeps one entry, in front, when a listed version is run again", async () => {
+      await run(["2026.11.0"], fakes(OLD));
+
+      assert.deepStrictEqual(listed(), ["2026.11.0", "2026.12.2", "2026.10.0", "2026.9.1"]);
+    });
+
+    test("checks a listed version again before moving it", async () => {
+      const release = { ...OLD, digests: new Map(OLD.digests) };
+      release.digests.set(LINUX, sha256(Buffer.from("something else")));
+
+      await assertRefused(release, /cloudflared-linux-amd64: .*digest/);
+    });
+
+    test("cannot make a withdrawn version current", async () => {
+      await run(["--withdraw", "2026.11.0"]);
+      const before = fs.readFileSync(listPath, "utf8");
+      const seen = fakes(OLD);
+
+      await assert.rejects(run(["2026.11.0"], seen), /2026\.11\.0 is withdrawn/);
+
+      assert.strictEqual(seen.requests.length, 0);
+      assert.strictEqual(fs.readFileSync(listPath, "utf8"), before);
+    });
+  });
+
   test("has a package script", () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
     assert.strictEqual(manifest.scripts["cloudflared:update"], "node scripts/update-cloudflared.js");

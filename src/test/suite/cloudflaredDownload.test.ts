@@ -4,6 +4,7 @@ import { EventEmitter } from "events";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import * as sinon from "sinon";
 import { PassThrough, Writable } from "stream";
 import * as zlib from "zlib";
 // The raw module object, to see what the default getter passes to it
@@ -235,26 +236,39 @@ suite("cloudflared download", () => {
   });
 
   test("keeps a slow download whose data never pauses for the idle limit", async () => {
+    // Only the download's timers are faked: the streams and the file are real
+    const clock = sinon.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let body: PassThrough;
+    let sent = 0;
+    const send = () => {
+      body.write(BODY.subarray(sent, sent + 5));
+      sent += 5;
+      if (sent >= BODY.length) {
+        body.end();
+      }
+    };
     const { get } = fakeGet(
       response(200, (stream) => {
-        let sent = 0;
-        const send = () => {
-          stream.write(BODY.subarray(sent, sent + 5));
-          sent += 5;
-          if (sent >= BODY.length) {
-            stream.end();
-          } else {
-            setTimeout(send, 100);
-          }
-        };
+        body = stream;
         send();
       }),
     );
+    // Nine pieces, each 400 ms after the one before: 3.2 s in all, against a limit of 500 ms
+    const onProgress = () => {
+      if (sent < BODY.length) {
+        setImmediate(() => {
+          clock.tick(400);
+          send();
+        });
+      }
+    };
+    try {
+      const result = await fetch(get, { onProgress }, { idleMs: 500 });
 
-    // Nine pieces, 800 ms in all, against a limit of 500 ms
-    const result = await fetch(get, {}, { idleMs: 500 });
-
-    assert.strictEqual(result.size, BODY.length);
+      assert.strictEqual(result.size, BODY.length);
+    } finally {
+      clock.restore();
+    }
   });
 
   test("uses an idle limit of 30 seconds when none is given", async () => {

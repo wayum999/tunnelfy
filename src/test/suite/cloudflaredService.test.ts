@@ -873,6 +873,20 @@ suite("cloudflared service: the downloaded copy", () => {
     assert.strictEqual(checkOptions[0].shell, false);
   });
 
+  test("ends a version check that hangs with SIGKILL, for a stored copy and the user's own", async () => {
+    store(CURRENT);
+    await checking().find();
+    const own = write(path.join(folder("a"), "cloudflared"), "2.0.0");
+    await checking(onPath(path.dirname(own))).find();
+
+    // A program that ignores SIGTERM would hold up the lookup for as long as it runs
+    assert.deepStrictEqual(calls, [storedFile(CURRENT), own]);
+    assert.deepStrictEqual(
+      checkOptions.map((options) => [options.timeout, options.killSignal]),
+      [[30_000, "SIGKILL"], [10_000, "SIGKILL"]],
+    );
+  });
+
   test("comes after the user's own", async () => {
     store(CURRENT);
     const own = write(path.join(folder("a"), "cloudflared"), "2.0.0");

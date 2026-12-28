@@ -201,6 +201,8 @@ services:
   your-tunnel:
     image: cloudflare/cloudflared:latest
     command: tunnel --no-autoupdate --url http://host.docker.internal:8080 run
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     env_file:
       - cloudflare.your-tunnel.env
     restart: unless-stopped

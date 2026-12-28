@@ -28,6 +28,25 @@ function fileMode(filePath: string): number {
   return fs.statSync(filePath).mode & 0o777;
 }
 
+/** The indented lines that belong to one service in a generated compose file. */
+function composeServiceBlock(compose: string, serviceName: string): string {
+  const header = `\nservices:\n  "${serviceName}":\n`;
+  const start = compose.indexOf(header);
+  assert.notStrictEqual(start, -1, `no "${serviceName}" service in the compose file`);
+  const block = /^(?: {4}.*\n)*/.exec(compose.slice(start + header.length));
+  return block ? block[0] : "";
+}
+
+/** Docker Engine on Linux resolves host.docker.internal only with this entry. */
+function assertHostGateway(compose: string, serviceName: string): void {
+  assert.ok(
+    composeServiceBlock(compose, serviceName).includes(
+      '    extra_hosts:\n      - "host.docker.internal:host-gateway"\n',
+    ),
+    `the "${serviceName}" service lacks the host.docker.internal:host-gateway entry`,
+  );
+}
+
 suite("Service file safety", () => {
   let workspaceRoot: string;
 
@@ -227,6 +246,7 @@ suite("Service file generators", () => {
     const compose = fs.readFileSync(composePath, "utf8");
     assert.ok(compose.includes('  "web-app":\n'));
     assert.ok(compose.includes("--url http://host.docker.internal:8080 run"));
+    assertHostGateway(compose, "web-app");
     assert.ok(!compose.includes(FAKE_TOKEN), "token leaked into compose file");
     assertEnvFile(path.join(workspaceRoot, "cloudflare.web-app.env"), "cloudflare.web-app.env");
     assert.deepStrictEqual(opened, [composePath]);
@@ -256,6 +276,9 @@ suite("Service file generators", () => {
       const service = fs.readFileSync(result.servicePath!, "utf8");
       assert.ok(service.includes("web-app"));
       assert.ok(!service.includes(FAKE_TOKEN), "token leaked into service file");
+      if (serviceType === "docker") {
+        assertHostGateway(service, "web-app");
+      }
       assertEnvFile(
         result.envPath!,
         serviceType === "docker" ? "cloudflare.web-app.env" : "cloudflared-web-app.env",

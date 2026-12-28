@@ -378,7 +378,8 @@
     "test-coverage": "nyc npm run test",
     "lint": "eslint src",
     "package": "vsce package",
-    "publish": "vsce publish"
+    "publish": "vsce publish",
+    "cloudflared:update": "node scripts/update-cloudflared.js"
   },
   "devDependencies": {
     "@istanbuljs/nyc-config-typescript": "^1.0.2",

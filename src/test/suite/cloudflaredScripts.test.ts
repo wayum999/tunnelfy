@@ -1,0 +1,239 @@
+import * as assert from "assert";
+import * as crypto from "crypto";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import * as zlib from "zlib";
+
+const repoRoot = path.resolve(__dirname, "../../../..");
+// The maintainer scripts are plain JavaScript and are never shipped, so they are loaded by path
+const updater = require(path.join(repoRoot, "scripts", "update-cloudflared.js"));
+
+const sha256 = (data: Buffer): string => crypto.createHash("sha256").update(data).digest("hex");
+
+/** A one-entry ustar archive, gzipped, as Cloudflare ships the macOS builds. */
+function tgz(name: string, data: Buffer, type = "0"): Buffer {
+  const header = Buffer.alloc(512);
+  header.write(name, 0);
+  header.write("0000755\0", 100);
+  header.write(`${data.length.toString(8).padStart(11, "0")}\0`, 124);
+  header.write(type, 156);
+  header.write("ustar\u000000", 257);
+  const padding = Buffer.alloc((512 - (data.length % 512)) % 512);
+  return zlib.gzipSync(Buffer.concat([header, data, padding, Buffer.alloc(1024)]));
+}
+
+/** A release as GitHub describes it, with a few bytes standing in for each build. */
+function fakeRelease(version: string, publishedAt: string) {
+  const files = new Map<string, Buffer>();
+  const programs = new Map<string, Buffer>();
+  for (const file of Object.values(updater.BUILDS) as string[]) {
+    const program = Buffer.from(`fake program ${file} ${version}`);
+    programs.set(file, program);
+    files.set(file, file.endsWith(".tgz") ? tgz("cloudflared", program) : program);
+  }
+  const digests = new Map([...files].map(([file, data]) => [file, sha256(data)]));
+  // The notes give the checksum of the program, which on macOS is not that of the archive
+  const notes = new Map([...programs].map(([file, data]) => [file, sha256(data)]));
+  return { version, publishedAt, files, digests, notes };
+}
+type FakeRelease = ReturnType<typeof fakeRelease>;
+
+function fakes(release: FakeRelease) {
+  const requests: { url: string; headers: Record<string, string> }[] = [];
+  const folders = new Set<string>();
+  return {
+    requests,
+    folders,
+    fetch: async (url: string, options: { headers: Record<string, string> }) => {
+      requests.push({ url, headers: options.headers });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          tag_name: release.version,
+          published_at: release.publishedAt,
+          body: ["### SHA256 Checksums:", "```", ...[...release.notes].map(([f, s]) => `${f}: ${s}`), "```"].join("\r\n"),
+          assets: [...release.files.keys()].map((name) => ({
+            name,
+            digest: release.digests.has(name) ? `sha256:${release.digests.get(name)}` : null,
+          })),
+        }),
+      };
+    },
+    download: async (url: string, destination: string) => {
+      requests.push({ url, headers: {} });
+      folders.add(path.dirname(destination));
+      fs.writeFileSync(destination, release.files.get(path.basename(destination))!);
+    },
+    log: () => {},
+  };
+}
+
+suite("cloudflared update command", () => {
+  const OLD = fakeRelease("2026.11.0", "2026-11-03T10:00:00Z");
+  const NEW = fakeRelease("2026.12.2", "2026-12-17T17:26:42Z");
+  const LINUX = "cloudflared-linux-amd64";
+  const MAC = "cloudflared-darwin-arm64.tgz";
+  let folder: string;
+  let listPath: string;
+
+  const readList = () => JSON.parse(fs.readFileSync(listPath, "utf8"));
+  const update = (release: FakeRelease, overrides: object = {}) =>
+    updater.updateCloudflared({ version: release.version, listPath, ...fakes(release), ...overrides });
+
+  /** A copy of NEW that one test may damage. */
+  const damaged = (): FakeRelease => ({
+    ...NEW,
+    files: new Map(NEW.files),
+    digests: new Map(NEW.digests),
+    notes: new Map(NEW.notes),
+  });
+
+  /** The command fails, names the file and leaves the list byte for byte as it was. */
+  async function assertRefused(release: FakeRelease, message: RegExp): Promise<void> {
+    const before = fs.readFileSync(listPath, "utf8");
+    await assert.rejects(update(release), message);
+    assert.strictEqual(fs.readFileSync(listPath, "utf8"), before);
+  }
+
+  setup(async () => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), "tunnelfy-scripts-"));
+    listPath = path.join(folder, "cloudflaredReleases.json");
+    await update(OLD);
+  });
+
+  teardown(() => {
+    fs.rmSync(folder, { recursive: true, force: true });
+  });
+
+  test("adds a second version in front and keeps the first", async () => {
+    const first = readList().releases[0];
+
+    await update(NEW);
+
+    const { releases } = readList();
+    assert.deepStrictEqual(releases.map((entry: any) => entry.version), ["2026.12.2", "2026.11.0"]);
+    assert.deepStrictEqual(releases[1], first);
+    assert.strictEqual(releases[0].publishedAt, "2026-12-17T17:26:42Z");
+    assert.deepStrictEqual(Object.keys(releases[0].builds), Object.keys(updater.BUILDS));
+    assert.deepStrictEqual(releases[0].builds["linux-x64"], {
+      asset: LINUX,
+      size: NEW.files.get(LINUX)!.length,
+      sha256: NEW.digests.get(LINUX),
+      programSha256: NEW.digests.get(LINUX),
+    });
+  });
+
+  test("passes a macOS archive whose own hash is not in the notes", async () => {
+    assert.ok(![...NEW.notes.values()].includes(NEW.digests.get(MAC)!));
+
+    await update(NEW);
+
+    const build = readList().releases[0].builds["darwin-arm64"];
+    assert.strictEqual(build.sha256, NEW.digests.get(MAC));
+    assert.strictEqual(build.programSha256, NEW.notes.get(MAC));
+    assert.notStrictEqual(build.sha256, build.programSha256);
+  });
+
+  test("reads anonymously, from the release page, into a temporary folder it then removes", async () => {
+    const seen = fakes(NEW);
+
+    await updater.updateCloudflared({ version: NEW.version, listPath, ...seen });
+
+    assert.deepStrictEqual(seen.requests.map((request) => request.url), [
+      "https://api.github.com/repos/cloudflare/cloudflared/releases/tags/2026.12.2",
+      ...Object.values(updater.BUILDS).map(
+        (file) => `https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/${file}`,
+      ),
+    ]);
+    for (const request of seen.requests) {
+      assert.ok(!Object.keys(request.headers).some((name) => name.toLowerCase() === "authorization"));
+    }
+    assert.strictEqual(seen.folders.size, 1);
+    const [used] = seen.folders;
+    assert.ok(used.startsWith(os.tmpdir()) && !fs.existsSync(used));
+  });
+
+  test("refuses a download that differs from GitHub's digest", async () => {
+    const release = damaged();
+    release.digests.set(LINUX, sha256(Buffer.from("something else")));
+
+    await assertRefused(release, /cloudflared-linux-amd64: .*digest/);
+  });
+
+  test("refuses a download that differs from the release notes", async () => {
+    const release = damaged();
+    release.notes.set(LINUX, sha256(Buffer.from("something else")));
+
+    await assertRefused(release, /cloudflared-linux-amd64: .*release notes/);
+  });
+
+  test("refuses a macOS program that differs from the release notes", async () => {
+    const release = damaged();
+    release.notes.set(MAC, release.digests.get(MAC)!);
+
+    await assertRefused(release, /cloudflared-darwin-arm64\.tgz: .*release notes/);
+  });
+
+  test("refuses a release with a file missing", async () => {
+    const release = damaged();
+    release.files.delete("cloudflared-windows-386.exe");
+
+    await assertRefused(release, /cloudflared-windows-386\.exe: the release has no such file/);
+  });
+
+  test("refuses a file without a digest", async () => {
+    const release = damaged();
+    release.digests.delete(LINUX);
+
+    await assertRefused(release, /cloudflared-linux-amd64: GitHub gives no SHA-256 digest/);
+  });
+
+  test("refuses a file without a checksum in the notes", async () => {
+    const release = damaged();
+    release.notes.delete(MAC);
+
+    await assertRefused(release, /cloudflared-darwin-arm64\.tgz: the release notes give no checksum/);
+  });
+
+  test("refuses a macOS archive that does not hold the program", async () => {
+    for (const archive of [tgz("other", Buffer.from("x")), tgz("cloudflared", Buffer.from("x"), "2")]) {
+      const release = damaged();
+      release.files.set(MAC, archive);
+      release.digests.set(MAC, sha256(archive));
+
+      await assertRefused(release, /cloudflared-darwin-arm64\.tgz: the archive/);
+    }
+  });
+
+  test("leaves the list unchanged when a download fails", async () => {
+    const before = fs.readFileSync(listPath, "utf8");
+
+    await assert.rejects(
+      update(NEW, { download: async () => Promise.reject(new Error("socket hang up")) }),
+      /cloudflared-linux-amd64: the download failed: socket hang up/,
+    );
+    assert.strictEqual(fs.readFileSync(listPath, "utf8"), before);
+  });
+
+  test("refuses a bad version string before asking anything", async () => {
+    const before = fs.readFileSync(listPath, "utf8");
+    for (const version of ["", "latest", "2026.12", "v2026.12.2", "2026.12.2/../x", "2026.12.2\n"]) {
+      const seen = fakes(NEW);
+
+      await assert.rejects(
+        updater.updateCloudflared({ version, listPath, ...seen }),
+        /is not a cloudflared version/,
+        JSON.stringify(version),
+      );
+      assert.strictEqual(seen.requests.length, 0);
+    }
+    assert.strictEqual(fs.readFileSync(listPath, "utf8"), before);
+  });
+
+  test("has a package script", () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
+    assert.strictEqual(manifest.scripts["cloudflared:update"], "node scripts/update-cloudflared.js");
+  });
+});

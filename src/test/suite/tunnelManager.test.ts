@@ -374,6 +374,15 @@ suite("TunnelManager Test Suite", () => {
       );
     }
 
+    test("a manager that was given no lookup starts nothing", async () => {
+      manager.dispose();
+      manager = new TunnelManager(mockContext, mockLogger, mockApiService, mockProfileManager, registry, {
+        quickTunnelUrlTimeoutMs: 50,
+      });
+
+      await assertStartsNothing(() => manager.createQuickTunnel(8080));
+    });
+
     for (const [name, start] of starts) {
       test(`an altered stored copy starts no tunnel (${name})`, async () => {
         fixture.store(CURRENT, Buffer.from("x".repeat(program(CURRENT).length)));

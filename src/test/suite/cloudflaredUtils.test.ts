@@ -638,6 +638,23 @@ suite("cloudflared dialogs", () => {
       await Promise.all([later, assert.rejects(first.path, CloudflaredNotFoundError)]);
     });
 
+    test("and closed late leaves the dialog of a later action to a third one, which joins it", async () => {
+      let press!: (button?: string) => void;
+      leaveFailuresOpen(DOWNLOAD, new Promise<string | undefined>((resolve) => (press = resolve)));
+      const first = await failedDownload();
+      const second = refused();
+      await until(() => dialogs().length === 2, "the later action's dialog");
+
+      open[0]();
+      await assert.rejects(first.path, CloudflaredNotFoundError);
+      const third = refused();
+      await settle();
+      press();
+
+      await Promise.all([second, third]);
+      assert.strictEqual(dialogs().length, 2, "the third action opened a dialog of its own");
+    });
+
     test("and then answered with Try Again is joined by an action that starts meanwhile", async () => {
       leaveFailuresOpen(DOWNLOAD);
       const first = await failedDownload();

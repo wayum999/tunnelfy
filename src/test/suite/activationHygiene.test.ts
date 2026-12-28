@@ -466,6 +466,50 @@ suite("Activation hygiene (TUNNEL-85, TUNNEL-86)", () => {
       assert.ok(dispose.calledOnce, "deactivate left the tunnel manager undisposed");
     });
 
+    /** Runs the quick tunnel command as activation registered it, with the early check off */
+    const quickStart = async () => {
+      stubCheckCloudflaredSetting(sandbox, false);
+      const showInputBox = sandbox.stub(vscode.window, "showInputBox");
+      showInputBox.onFirstCall().resolves("web");
+      showInputBox.onSecondCall().resolves("8080");
+      const handler = commandHandlers.get("tunnelfy.createQuickTunnel");
+      assert.ok(handler, "tunnelfy.createQuickTunnel was not registered");
+      await handler();
+    };
+    const spawned = () => childProcessCalls.filter((call) => call.startsWith("spawn "));
+
+    test("a start gets its cloudflared from the lookup, also with checkCloudflared off", async () => {
+      const { fixture } = withoutCloudflared();
+      const own = fixture.ownCloudflared();
+
+      await quickStart();
+
+      assert.deepStrictEqual(spawned(), [`spawn ${own} tunnel --no-autoupdate --url http://localhost:8080`]);
+    });
+
+    test("a start with no cloudflared makes the offer and spawns nothing, also with checkCloudflared off", async () => {
+      withoutCloudflared();
+
+      await quickStart();
+
+      assert.ok(offered(), "the start did not offer the download");
+      assert.deepStrictEqual(spawned(), [], "a tunnel was started without a checked cloudflared");
+    });
+
+    test("the lookup that activation sets up works in the extension's own storage folder", async () => {
+      const name = process.platform === "win32" ? "cloudflared.exe" : "cloudflared";
+      const altered = path.join(storageDir, "cloudflared", bundledList.releases[0].version, name);
+      fs.mkdirSync(path.dirname(altered), { recursive: true });
+      fs.writeFileSync(altered, "altered");
+      const handler = commandHandlers.get("tunnelfy.showCloudflaredInstallInstructions");
+      assert.ok(handler, "tunnelfy.showCloudflaredInstallInstructions was not registered");
+
+      await handler();
+
+      assert.ok(!fs.existsSync(altered), "the altered copy in the storage folder was not found");
+      assert.ok(showWarningMessage.calledWith(Messages.CLOUDFLARED_STORED_COPY_CHANGED));
+    });
+
     for (const commandId of ["tunnelfy.startTunnel", "tunnelfy.createQuickTunnel"]) {
       test(`${commandId} with no cloudflared shows the missing-binary message`, async () => {
         const showQuickPick = sandbox.stub(vscode.window, "showQuickPick").resolves(undefined);

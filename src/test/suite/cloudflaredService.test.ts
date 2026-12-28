@@ -19,6 +19,7 @@ import {
   defaultKnownFolders,
   FindResult,
 } from "../../services/cloudflared/CloudflaredService";
+import bundledList from "../../services/cloudflared/cloudflaredReleases.json";
 import type { ExecFileFn } from "../../services/cloudflared/processIdentity";
 import { createRecordingLogger, LoggedLine } from "./fakeProcess";
 
@@ -1625,5 +1626,31 @@ suite("cloudflared service: old copies and dispose", () => {
 
     assert.deepStrictEqual(outsideStorage(), before);
     assert.deepStrictEqual(env, given);
+  });
+});
+
+suite("the list Tunnelfy ships", () => {
+  test("offers a version that is not withdrawn, with a complete build for each system", () => {
+    const [current] = bundledList.releases as CloudflaredRelease[];
+
+    assert.ok(!current.withdrawn, `${current.version} is offered but withdrawn`);
+    assert.deepStrictEqual(
+      Object.fromEntries(Object.entries(current.builds).map(([system, build]) => [system, build?.asset])),
+      {
+        "linux-x64": "cloudflared-linux-amd64",
+        "linux-ia32": "cloudflared-linux-386",
+        "linux-arm": "cloudflared-linux-armhf",
+        "linux-arm64": "cloudflared-linux-arm64",
+        "darwin-x64": "cloudflared-darwin-amd64.tgz",
+        "darwin-arm64": "cloudflared-darwin-arm64.tgz",
+        "win32-x64": "cloudflared-windows-amd64.exe",
+        "win32-ia32": "cloudflared-windows-386.exe",
+      },
+    );
+    for (const [system, build] of Object.entries(current.builds)) {
+      assert.ok(build && build.size > 0, `${system}: no size`);
+      assert.match(build.sha256, /^[0-9a-f]{64}$/, `${system}: sha256`);
+      assert.match(build.programSha256, /^[0-9a-f]{64}$/, `${system}: programSha256`);
+    }
   });
 });

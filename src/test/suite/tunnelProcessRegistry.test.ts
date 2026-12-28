@@ -50,7 +50,7 @@ suite("TunnelProcessRegistry Test Suite", () => {
   };
 
   function makeRegistry(
-    overrides: { platform?: NodeJS.Platform; probe?: typeof probe; ownerPid?: number } = {},
+    overrides: { platform?: NodeJS.Platform; probe?: typeof probe; ownerPid?: number; now?: () => number } = {},
   ) {
     const { logger, lines: logged } = createRecordingLogger();
     lines = logged;
@@ -63,6 +63,7 @@ suite("TunnelProcessRegistry Test Suite", () => {
       platform: overrides.platform ?? "linux",
       pollIntervalMs: 5,
       ownerPid: overrides.ownerPid ?? HOST_PID,
+      now: overrides.now,
     });
     reg.onDidChange((event) => events.push(event));
     return reg;
@@ -737,6 +738,9 @@ suite("TunnelProcessRegistry Test Suite", () => {
     });
 
     test("(1) a process of the id adopted while a stop is in flight is stopped too", async () => {
+      // A clock that stands still: the stop's time cannot run out, however slow the machine
+      registry.dispose();
+      registry = makeRegistry({ now: () => START });
       kill.ignore.add("SIGTERM"); // the spawned child holds the stop open until SIGKILL
       await registry.start(request("t1"));
       await registry.flush();
@@ -769,6 +773,11 @@ suite("TunnelProcessRegistry Test Suite", () => {
     });
 
     test("(1) a process adopted mid-stop after the deadline is reported, never signalled", async () => {
+      // The registry reads this clock, so the stop's time runs out when the test says so,
+      // not when a timer happens to fire (Node can fire one just before its delay is up)
+      let time = START;
+      registry.dispose();
+      registry = makeRegistry({ now: () => time });
       kill.ignore.add("SIGTERM");
       kill.ignore.add("SIGKILL"); // the spawned child outlives the whole budget
       await registry.start(request("t1"));
@@ -778,7 +787,9 @@ suite("TunnelProcessRegistry Test Suite", () => {
       probeAnswers.set(500, { state: "alive", executable: "cloudflared", startTimeMs: START });
 
       const stopping = registry.stop("t1", 60);
-      await registry.reconcile();
+      await registry.reconcile(); // adopts pid 500 mid-stop
+      assert.deepStrictEqual(registry.list().map((r) => r.pid).sort(), [own.pid, 500].sort(), "not adopted mid-stop");
+      time += 60; // the stop's whole budget is now used up
       const result = await stopping;
       assert.strictEqual(result.outcome, "failed");
       assert.strictEqual(registry.isOwned("t1"), true);

@@ -825,6 +825,30 @@ suite("an unchecked file is never run", () => {
     assert.deepStrictEqual(calls, []);
     assert.strictEqual(fs.readFileSync(other, "utf8"), "someone's own file");
   });
+
+  test("copies behind a link in place of the folder for copies are neither executed nor deleted", async () => {
+    const matching = write(path.join(folder("outside", CURRENT), "cloudflared"), program(CURRENT));
+    const other = write(path.join(folder("outside", OLDER), "cloudflared"), "someone's own file");
+    folder("storage");
+    link(path.join(sandbox, "outside"), copiesFolder());
+
+    await assertFinds({ kind: "missing", build: "linux-x64", discarded: false });
+
+    assert.deepStrictEqual(calls, []);
+    assert.deepStrictEqual(fs.readFileSync(matching), program(CURRENT));
+    assert.strictEqual(fs.readFileSync(other, "utf8"), "someone's own file");
+  });
+
+  test("copies in a storage folder that is itself a link are checked and used", async () => {
+    link(folder("elsewhere"), storage);
+    store(OLDER, Buffer.from("something else"));
+    const file = store(CURRENT);
+
+    const result = await service({ releases: LIST, execFile: fakeExecFile(calls) }).find();
+
+    assert.deepStrictEqual(result, found(CURRENT));
+    assert.deepStrictEqual(calls, [file]);
+  });
 });
 
 suite("cloudflared service: the downloaded copy", () => {
@@ -1122,6 +1146,64 @@ suite("cloudflared service: download", () => {
     assert.ok(fs.lstatSync(path.join(copiesFolder(), "tmp")).isDirectory());
   });
 
+  /** Files of the user's own, as old as a stale temporary file, in a folder laid out like ours */
+  function theirFolder(): { theirs: string; files: () => string[] } {
+    const theirs = folder("theirs");
+    const longAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    for (const [name, content] of [
+      [path.join("tmp", "notes.txt"), "keep me"],
+      [path.join("tmp", `${"0a".repeat(16)}.part`), "keep me too"],
+      [path.join("mine", "cloudflared"), "someone's own file"],
+      [path.join(OLDER, "cloudflared"), program(OLDER)],
+      [path.join(OLDEST, "cloudflared"), program(OLDEST)],
+      [path.join(WITHDRAWN, "cloudflared"), program(WITHDRAWN)],
+    ] as const) {
+      fs.utimesSync(write(path.join(theirs, name), content), longAgo, longAgo);
+    }
+    link(path.join(theirs, "mine", "cloudflared"), path.join(theirs, CURRENT, "cloudflared"));
+    const files = () =>
+      (fs.readdirSync(theirs, { recursive: true } as object) as unknown as string[])
+        .map((name) => path.join(theirs, name))
+        .filter((file) => fs.statSync(file).isFile())
+        .map((file) => `${file} ${fs.readFileSync(file, "utf8")}`)
+        .sort();
+    return { theirs, files };
+  }
+
+  test("replaces a link for the folder for copies by a folder, and touches nothing where it led", async () => {
+    const { theirs, files } = theirFolder();
+    folder("storage");
+    link(theirs, copiesFolder());
+    const before = files();
+    assert.strictEqual(before.length, 7);
+
+    assert.deepStrictEqual(await downloading().download(), copied());
+
+    assert.deepStrictEqual(files(), before);
+    assert.ok(fs.lstatSync(copiesFolder()).isDirectory());
+    assert.deepStrictEqual(fs.readdirSync(copiesFolder()).sort(), [CURRENT, "tmp"]);
+    assert.deepStrictEqual(await downloading().find(), found(CURRENT));
+  });
+
+  test("puts nothing behind a link that takes the folder's place during a download", async () => {
+    const { theirs, files } = theirFolder();
+    const before = files();
+    let tries = 0;
+    const rename = async (from: string, to: string) => {
+      if (++tries === 1) {
+        fs.renameSync(copiesFolder(), path.join(sandbox, "moved"));
+        link(theirs, copiesFolder());
+        throw Object.assign(new Error("busy"), { code: "EPERM" });
+      }
+      await fs.promises.rename(from, to);
+    };
+
+    await failsAs(downloading({ rename }).download(), "store-failed", "ENOENT");
+
+    assert.deepStrictEqual(files(), before);
+    assert.ok(fs.lstatSync(copiesFolder()).isDirectory());
+  });
+
   test("lets two windows download at once", async () => {
     const results = await Promise.all([downloading().download(), downloading().download()]);
 
@@ -1298,12 +1380,58 @@ suite("cloudflared service: download", () => {
       const then = new Date(now - hours * 60 * 60 * 1000);
       fs.utimesSync(file, then, then);
     };
-    hoursAgo("old.part", 25);
-    hoursAgo("young.part", 23);
+    const [old, young] = ["0f".repeat(16), "1e".repeat(16)];
+    hoursAgo(`${old}.part`, 25);
+    hoursAgo(`${old}.program`, 25);
+    hoursAgo(`${young}.part`, 23);
 
     await downloading({ now: () => now }).download();
 
-    assert.deepStrictEqual(temporaryFiles(), ["young.part"]);
+    assert.deepStrictEqual(temporaryFiles(), [`${young}.part`]);
+  });
+
+  test("leaves files in its temporary folder that it did not make, however old", async () => {
+    const name = "0f".repeat(16);
+    const others = [
+      "notes.txt",
+      "old.part",
+      name,
+      `${name}.txt`,
+      `${name}.part.bak`,
+      `${name}xpart`,
+      `${name}0.part`,
+      `my-${name}.part`,
+      `${name.toUpperCase()}.part`,
+    ].sort();
+    const longAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    for (const other of others) {
+      fs.utimesSync(write(path.join(copiesFolder(), "tmp", other), "keep me"), longAgo, longAgo);
+    }
+
+    await downloading().download();
+
+    assert.deepStrictEqual(temporaryFiles().sort(), others);
+  });
+
+  test("recognises the names it makes itself", async () => {
+    const made: string[] = [];
+    const now = Date.now() + 25 * 60 * 60 * 1000;
+    served = asset(CURRENT, "darwin-arm64");
+    const mac = { platform: "darwin" as NodeJS.Platform, arch: "arm64" };
+    await downloading({
+      ...mac,
+      createWriteStream: (file, options) => {
+        made.push(path.basename(file));
+        return fs.createWriteStream(file, options);
+      },
+    }).download();
+    assert.strictEqual(made.length, 2);
+    made.forEach((name) => write(path.join(copiesFolder(), "tmp", name), "left behind"));
+    fs.rmSync(storedFile(CURRENT));
+
+    await downloading({ ...mac, now: () => now }).download();
+
+    assert.deepStrictEqual(temporaryFiles(), []);
   });
 });
 

@@ -101,6 +101,11 @@ const RETRY_MS = 1000;
 /** A temporary file this old was left by a window that closed or crashed */
 const STALE_MS = 24 * 60 * 60 * 1000;
 
+/** The temporary files of one download: one random name, with an ending for what each holds */
+const TEMPORARY_BYTES = 16;
+const TEMPORARY_ENDINGS = ["part", "program"];
+const TEMPORARY_NAME = new RegExp(`^[0-9a-f]{${TEMPORARY_BYTES * 2}}\\.(?:${TEMPORARY_ENDINGS.join("|")})$`);
+
 /** More links in one path than any system follows */
 const MAX_LINKS = 64;
 /** `C:\tools` or `\\server\share`: a folder that does not depend on the current drive or folder */
@@ -281,6 +286,8 @@ export class CloudflaredService {
     const file = this.storedFile(release.version);
     const copy = { path: file, version: release.version };
 
+    // From the outside in: past a link, the next path would be somewhere else
+    await this.removeLink(this.copiesFolder());
     await this.removeLink(path.dirname(file));
     await this.removeLink(file);
     const stored = await this.checkStored(file, build.programSha256);
@@ -298,15 +305,14 @@ export class CloudflaredService {
       await this.discard(file);
     }
 
-    const temporary = path.join(this.storageDir, COPIES_FOLDER, "tmp");
+    const temporary = path.join(this.copiesFolder(), "tmp");
     await this.makeFolder(temporary);
     await this.removeStale(temporary);
     this.stopIfCancelled(signal);
 
     // New names for every attempt, so two windows never write one file
-    const name = crypto.randomBytes(16).toString("hex");
-    const part = path.join(temporary, `${name}.part`);
-    const unpacked = path.join(temporary, `${name}.program`);
+    const name = crypto.randomBytes(TEMPORARY_BYTES).toString("hex");
+    const [part, unpacked] = TEMPORARY_ENDINGS.map((ending) => path.join(temporary, `${name}.${ending}`));
     try {
       const received = await fetchToFile(
         `${RELEASE_DOWNLOADS}/${release.version}/${build.asset}`,
@@ -490,8 +496,9 @@ export class CloudflaredService {
     }
   }
 
-  /** Makes a folder of ours that only its owner can read, in place of any link there. */
+  /** Makes a folder in the one for copies that only its owner can read, in place of any link there. */
   private async makeFolder(folder: string): Promise<void> {
+    await this.removeLink(this.copiesFolder());
     await this.removeLink(folder);
     try {
       await fs.promises.mkdir(folder, { recursive: true, mode: 0o700 });
@@ -500,6 +507,7 @@ export class CloudflaredService {
     }
   }
 
+  /** Removes temporary files that an earlier download left behind, and nothing else in the folder. */
   private async removeStale(temporary: string): Promise<void> {
     let names: string[];
     try {
@@ -508,7 +516,7 @@ export class CloudflaredService {
       this.warn(`Could not look for old temporary files in ${temporary} (${errorCode(error)})`);
       return;
     }
-    for (const name of names) {
+    for (const name of names.filter((entry) => TEMPORARY_NAME.test(entry))) {
       const file = path.join(temporary, name);
       try {
         if (this.now() - (await fs.promises.lstat(file)).mtimeMs > STALE_MS) {
@@ -598,17 +606,23 @@ export class CloudflaredService {
     return { kind: "missing", ...(build && { build }), discarded, ...(passedOver && { passedOver }) };
   }
 
+  private copiesFolder(): string {
+    return path.join(this.storageDir, COPIES_FOLDER);
+  }
+
   /** Where the copy of a listed version belongs. */
   private storedFile(version: string): string {
-    return path.join(this.storageDir, COPIES_FOLDER, version, this.fileName());
+    return path.join(this.copiesFolder(), version, this.fileName());
   }
 
   /** Hashes the regular file at a stored copy's path and compares it with the list. */
   private async checkStored(file: string, sha256: string): Promise<StoredCopy> {
     try {
-      // A linked version folder would let the copy, and its removal, be somewhere else
-      if ((await fs.promises.lstat(path.dirname(file))).isSymbolicLink()) {
-        return { state: "absent" };
+      // A link for either folder would let the copy, and its removal, be somewhere else
+      for (const folder of [this.copiesFolder(), path.dirname(file)]) {
+        if ((await fs.promises.lstat(folder)).isSymbolicLink()) {
+          return { state: "absent" };
+        }
       }
       if (!(await fs.promises.lstat(file)).isFile()) {
         return { state: "absent" };

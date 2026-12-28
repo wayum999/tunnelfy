@@ -181,6 +181,22 @@ function write(file: string, content: string | Buffer): string {
   return file;
 }
 
+/** Makes `tunnelfy.checkCloudflared` read as the given value; every other setting reads as usual */
+export function stubCheckCloudflaredSetting(sandbox: sinon.SinonSandbox, enabled: boolean): void {
+  const original = vscode.workspace.getConfiguration.bind(vscode.workspace);
+  sandbox.stub(vscode.workspace, "getConfiguration").callsFake(((section?: string, scope?: vscode.ConfigurationScope) => {
+    const config = original(section, scope);
+    const qualified = (key: string) => (section ? `${section}.${key}` : key);
+    return {
+      get: (key: string, defaultValue?: unknown) =>
+        qualified(key) === "tunnelfy.checkCloudflared" ? enabled : config.get(key, defaultValue),
+      has: (key: string) => config.has(key),
+      inspect: (key: string) => config.inspect(key),
+      update: (...args: Parameters<vscode.WorkspaceConfiguration["update"]>) => config.update(...args),
+    } as unknown as vscode.WorkspaceConfiguration;
+  }) as never);
+}
+
 export interface Shown {
   kind: "info" | "warning" | "error";
   message: string;

@@ -17,7 +17,7 @@ import { Messages } from "../../utils/messages";
 import { checkAndPromptCloudflared } from "../../utils/cloudflaredUtils";
 import { CloudflaredService } from "../../services/cloudflared/CloudflaredService";
 import bundledList from "../../services/cloudflared/cloudflaredReleases.json";
-import { CloudflaredFixture } from "./cloudflaredFixture";
+import { CloudflaredFixture, stubCheckCloudflaredSetting } from "./cloudflaredFixture";
 import { TunnelProcessRegistry } from "../../services/cloudflared/TunnelProcessRegistry";
 import { CloudflareApiService } from "../../services/cloudflareApi";
 
@@ -119,22 +119,6 @@ function mockExtensionContext(storageDir: string): vscode.ExtensionContext {
       onDidChange: new vscode.EventEmitter<vscode.SecretStorageChangeEvent>().event,
     },
   } as unknown as vscode.ExtensionContext;
-}
-
-/** Makes `tunnelfy.checkCloudflared` read as the given value; every other setting reads as usual */
-function stubCheckCloudflaredSetting(sandbox: sinon.SinonSandbox, enabled: boolean): void {
-  const original = vscode.workspace.getConfiguration.bind(vscode.workspace);
-  sandbox.stub(vscode.workspace, "getConfiguration").callsFake(((section?: string, scope?: vscode.ConfigurationScope) => {
-    const config = original(section, scope);
-    const qualified = (key: string) => (section ? `${section}.${key}` : key);
-    return {
-      get: (key: string, defaultValue?: unknown) =>
-        qualified(key) === "tunnelfy.checkCloudflared" ? enabled : config.get(key, defaultValue),
-      has: (key: string) => config.has(key),
-      inspect: (key: string) => config.inspect(key),
-      update: (...args: Parameters<vscode.WorkspaceConfiguration["update"]>) => config.update(...args),
-    } as unknown as vscode.WorkspaceConfiguration;
-  }) as never);
 }
 
 /** Walks up from the compiled test to the extension's own package.json */
@@ -462,6 +446,16 @@ suite("Activation hygiene (TUNNEL-85, TUNNEL-86)", () => {
 
       assert.ok(find.calledOnce, "the explicit command skipped the check");
       assert.ok(offered(), "missing-binary dialog not shown");
+    });
+
+    test("deactivate disposes the service before it stops tunnels", async () => {
+      const dispose = sandbox.spy(CloudflaredService.prototype, "dispose");
+      const stop = sandbox.spy(TunnelManager.prototype, "stopAllOwned");
+
+      await deactivate();
+
+      assert.ok(dispose.calledOnce, "deactivate left the cloudflared service undisposed");
+      assert.ok(dispose.calledBefore(stop), "tunnels were stopped while a start could still follow");
     });
 
     test("deactivate disposes the tunnel manager once its tunnels are stopped", async () => {

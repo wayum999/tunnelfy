@@ -25,6 +25,7 @@ import {
   OLDER,
   program,
   release,
+  stubCheckCloudflaredSetting,
   until,
 } from "./cloudflaredFixture";
 
@@ -417,14 +418,7 @@ suite("TunnelManager Test Suite", () => {
     });
 
     test("with checkCloudflared off, a missing cloudflared still brings the offer at the start", async () => {
-      const original = vscode.workspace.getConfiguration.bind(vscode.workspace);
-      sandbox.stub(vscode.workspace, "getConfiguration").callsFake(((section?: string) => {
-        const config = original(section);
-        return {
-          get: (key: string, fallback?: unknown) =>
-            key === "checkCloudflared" ? false : config.get(key, fallback),
-        } as unknown as vscode.WorkspaceConfiguration;
-      }) as never);
+      stubCheckCloudflaredSetting(sandbox, false);
 
       for (const [, start] of starts) {
         await assertStartsNothing(start);

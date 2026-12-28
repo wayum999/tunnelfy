@@ -6,7 +6,7 @@ import {
 import { Messages } from "../utils/messages";
 import { Logger, LogComponent } from "../utils/logger";
 import { checkAndPromptCloudflared } from '../utils/cloudflaredUtils';
-import { StopResult } from "../services/cloudflared";
+import { CloudflaredNotFoundError, StopResult } from "../services/cloudflared";
 
 /**
  * Tells the user what a quick-tunnel stop actually did; the "stopped" message
@@ -122,56 +122,18 @@ export function registerQuickTunnelCommands(
         );
         await quickTunnelProvider.addQuickTunnel(portNumber, tunnelName);
       } catch (error: unknown) {
-        const errorMessage =
-          error instanceof Error ? error.message : String(error);
-
-        if (errorMessage.includes("cloudflared not found")) {
-          logger.error(
-            LogComponent.COMMAND,
-            "Failed to create quick tunnel: cloudflared not found",
-            error,
-          );
-          const platform = process.platform;
-          let installInstructions = "";
-
-          switch (platform) {
-            case "darwin":
-              installInstructions = Messages.CLOUDFLARED_INSTALL_DARWIN;
-              break;
-            case "win32":
-              installInstructions = Messages.CLOUDFLARED_INSTALL_WIN32;
-              break;
-            case "linux":
-              installInstructions = Messages.CLOUDFLARED_INSTALL_LINUX;
-              break;
-            default:
-              installInstructions = Messages.CLOUDFLARED_INSTALL_DEFAULT;
-          }
-
-          const CLOUDFLARED_INSTALL_URL = Messages.CLOUDFLARED_INSTALL_DOCS;
-
-          const response = await vscode.window.showErrorMessage(
-            Messages.CLOUDFLARED_NOT_FOUND.message,
-            {
-              modal: true,
-              detail: Messages.CLOUDFLARED_NOT_FOUND.detail,
-            },
-            Messages.CLOUDFLARED_INSTALL_ACTION,
-          );
-
-          if (response === Messages.CLOUDFLARED_INSTALL_ACTION) {
-            await vscode.env.openExternal(
-              vscode.Uri.parse(CLOUDFLARED_INSTALL_URL),
-            );
-          }
-        } else {
-          logger.error(
-            LogComponent.COMMAND,
-            `Failed to create quick tunnel: ${errorMessage}`,
-            error,
-          );
-          Messages.showError(Messages.ERROR_GENERIC(errorMessage));
+        // The user has declined, or has already been told why there is no cloudflared
+        if (error instanceof CloudflaredNotFoundError) {
+          logger.warn(LogComponent.COMMAND, `No quick tunnel was created: ${error.message}`);
+          return;
         }
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        logger.error(
+          LogComponent.COMMAND,
+          `Failed to create quick tunnel: ${errorMessage}`,
+          error,
+        );
+        Messages.showError(Messages.ERROR_GENERIC(errorMessage));
       }
     }),
   );

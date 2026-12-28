@@ -102,24 +102,9 @@ export class Messages {
   };
 
   // Cloudflared Messages
-  static readonly CLOUDFLARED_NOT_FOUND = {
-    message: "cloudflared is required but not found on your system",
-    detail: "Please install cloudflared to use tunnel features",
-  };
   static readonly CLOUDFLARED_INSTALL_ACTION = "Installation Instructions";
-  static readonly CLOUDFLARED_DISMISS_ACTION = "Do not remind me";
-  static readonly CLOUDFLARED_INSTALL_DARWIN =
-    "To install with homebrew, run: `brew install cloudflared`";
-  static readonly CLOUDFLARED_INSTALL_WIN32 =
-    "Download the installer from: https://github.com/cloudflare/cloudflared/releases";
-  static readonly CLOUDFLARED_INSTALL_LINUX =
-    "Install using your package manager or download from: https://github.com/cloudflare/cloudflared/releases";
-  static readonly CLOUDFLARED_INSTALL_DEFAULT =
-    "Download from: https://github.com/cloudflare/cloudflared/releases";
   static readonly CLOUDFLARED_INSTALL_DOCS =
     "https://developers.cloudflare.com/cloudflare-one/connections/connect-apps/install-and-setup/installation";
-  static readonly CLOUDFLARED_VERSION_ERROR =
-    "Failed to verify cloudflared installation";
 
   // The offer to download. `bytes` is the size the built-in list gives.
   static readonly CLOUDFLARED_OFFER = (version: string, bytes: number) => ({

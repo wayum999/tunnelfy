@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { TunnelManager, TunnelEvent, StopResult } from "../services/cloudflared";
+import { TunnelManager, TunnelEvent, StopResult, logStartFailure } from "../services/cloudflared";
 import { Logger, LogComponent } from "../utils/logger";
 
 /**
@@ -198,10 +198,7 @@ export class QuickTunnelTreeDataProvider
       await this.tunnelManager.createQuickTunnel(portOrUrl, name);
       this.refresh();
     } catch (error) {
-      this.logger.error(
-        LogComponent.EXTENSION,
-        `Failed to add quick tunnel: ${error}`,
-      );
+      logStartFailure(this.logger, LogComponent.EXTENSION, `Failed to add quick tunnel: ${error}`, error);
       throw error;
     }
   }

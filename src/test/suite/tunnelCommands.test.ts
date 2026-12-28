@@ -19,6 +19,7 @@ import { QuickTunnelTreeDataProvider } from "../../views/quickTunnelTreeView";
 import { TunnelManager } from "../../services/cloudflared";
 import { TunnelProcessRegistry } from "../../services/cloudflared/TunnelProcessRegistry";
 import { requireCloudflared } from "../../utils/cloudflaredUtils";
+import { Logger } from "../../utils/logger";
 import {
   CloudflaredFixture,
   CURRENT,
@@ -34,6 +35,7 @@ import {
   createRecordingLogger,
   FakeChild,
   FakeSpawn,
+  LoggedLine,
   wait,
 } from "./fakeProcess";
 
@@ -149,6 +151,7 @@ suite("Tunnel commands", () => {
     let quickTunnels: QuickTunnelTreeDataProvider;
     let manager: TunnelManager;
     let address: string;
+    let logged: LoggedLine[];
 
     setup(function () {
       needsPosix(this);
@@ -157,7 +160,8 @@ suite("Tunnel commands", () => {
       window = fakeWindow(sandbox);
       fixture = new CloudflaredFixture().install();
       spawn = createFakeSpawn();
-      const logger = createRecordingLogger().logger;
+      const { logger, lines } = createRecordingLogger();
+      logged = lines;
       registry = new TunnelProcessRegistry({ memento: new TestMemento(), logger, spawn: spawn.spawn });
 
       handlers = new Map();
@@ -239,6 +243,20 @@ suite("Tunnel commands", () => {
         });
       }
     }
+    // Logger.error opens the Output panel, which after Cancel would be one more error on screen
+    test("a declined dialog is not logged as an error", async () => {
+      stubCheckCloudflaredSetting(sandbox, false);
+      const shared = sandbox.spy(Logger.getInstance(), "error");
+
+      await handlers.get("tunnelfy.startTunnel")!();
+      await handlers.get("tunnelfy.createQuickTunnel")!();
+
+      assert.strictEqual(window.shown.length, 2, "the two starts did not both reach the dialog");
+      assert.deepStrictEqual(
+        [...logged.filter((line) => line.level === "error"), ...shared.args].map((line) => JSON.stringify(line)),
+        [],
+      );
+    });
   });
 
   // The activated extension runs from its own bundle, so these stub vscode.window,
@@ -292,6 +310,7 @@ suite("Tunnel commands", () => {
       assert.ok(!infos.includes(Messages.QUICK_TUNNEL_STOPPED(undefined, 9)), "claimed a stop");
       assert.deepStrictEqual(warnings, [Messages.QUICK_TUNNEL_NOT_OWNED(9)]);
     });
+
   });
 
   // One error message for one failed start, whichever of the two forms was typed (TUNNEL-109)

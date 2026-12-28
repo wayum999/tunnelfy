@@ -30,6 +30,18 @@ export class CloudflaredNotFoundError extends Error {
   }
 }
 
+/**
+ * Logs why a start failed. After a declined cloudflared dialog this is only a warning:
+ * an error line opens the Output panel, which would look like one more error.
+ */
+export function logStartFailure(logger: Logger, component: LogComponent, message: string, error: unknown): void {
+  if (error instanceof CloudflaredNotFoundError) {
+    logger.warn(component, message);
+  } else {
+    logger.error(component, message);
+  }
+}
+
 /** A failed start for which the user has already been shown an error message */
 export class ExplainedStartError extends Error {}
 
@@ -406,7 +418,7 @@ export class TunnelManager {
 
       return owned.child;
     } catch (error) {
-      this.logger.error(LogComponent.TUNNEL, `Failed to run tunnel: ${error}`);
+      logStartFailure(this.logger, LogComponent.TUNNEL, `Failed to run tunnel: ${error}`, error);
       throw error;
     } finally {
       // Once started, the registry's ownership blocks a second start instead
@@ -809,10 +821,7 @@ export class TunnelManager {
       if (failureMessage) {
         Messages.showError(failureMessage);
       }
-      this.logger.error(
-        LogComponent.TUNNEL,
-        `Failed to create quick tunnel: ${error}`,
-      );
+      logStartFailure(this.logger, LogComponent.TUNNEL, `Failed to create quick tunnel: ${error}`, error);
       // The caller must not add a second message to the one shown above
       throw failureMessage ? new ExplainedStartError((error as Error).message) : error;
     }

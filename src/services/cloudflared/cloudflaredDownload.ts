@@ -119,7 +119,7 @@ function connectionError(error: unknown): CloudflaredDownloadError {
   });
 }
 
-function writeError(error: unknown): CloudflaredDownloadError {
+export function writeError(error: unknown): CloudflaredDownloadError {
   const code = errorCode(error);
   return new CloudflaredDownloadError(code === "ENOSPC" ? "disk-full" : "storage", { code, cause: error });
 }

@@ -10,7 +10,14 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { Logger, LogComponent } from "../../utils/logger";
-import { CloudflaredDownloadError, errorCode, extractEntry, fetchToFile, HttpGet } from "./cloudflaredDownload";
+import {
+  CloudflaredDownloadError,
+  errorCode,
+  extractEntry,
+  fetchToFile,
+  HttpGet,
+  writeError,
+} from "./cloudflaredDownload";
 import type { ExecFileFn } from "./processIdentity";
 import bundledList from "./cloudflaredReleases.json";
 
@@ -503,7 +510,7 @@ export class CloudflaredService {
     try {
       await fs.promises.mkdir(folder, { recursive: true, mode: 0o700 });
     } catch (error) {
-      throw new CloudflaredDownloadError("storage", { code: errorCode(error), cause: error });
+      throw writeError(error);
     }
   }
 

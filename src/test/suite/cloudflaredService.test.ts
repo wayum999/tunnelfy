@@ -4,6 +4,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import * as sinon from "sinon";
 import { PassThrough, Writable } from "stream";
 import * as zlib from "zlib";
 import {
@@ -1116,6 +1117,18 @@ suite("cloudflared service: download", () => {
     await failsAs(downloading({ createWriteStream: full }).download(), "disk-full");
 
     assert.ok(!isStored());
+  });
+
+  test("says the disk is full when it cannot make a folder for the copy", async () => {
+    const full = Object.assign(new Error("full"), { code: "ENOSPC" });
+    const mkdir = sinon.stub(fs.promises, "mkdir").rejects(full);
+    try {
+      await failsAs(downloading().download(), "disk-full", "ENOSPC");
+    } finally {
+      mkdir.restore();
+    }
+
+    assert.deepStrictEqual(urls, []);
   });
 
   test("says it cannot write to a storage path that is a file", async () => {

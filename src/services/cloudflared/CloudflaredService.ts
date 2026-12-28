@@ -101,6 +101,11 @@ const RETRY_MS = 1000;
 /** A temporary file this old was left by a window that closed or crashed */
 const STALE_MS = 24 * 60 * 60 * 1000;
 
+/** More links in one path than any system follows */
+const MAX_LINKS = 64;
+/** `C:\tools` or `\\server\share`: a folder that does not depend on the current drive or folder */
+const WINDOWS_FOLDER = /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/])/i;
+
 /** What stands at a stored copy's path. A link or a folder there is not a copy. */
 type StoredCopy =
   | { state: "absent" }
@@ -130,6 +135,44 @@ export function defaultKnownFolders(platform: NodeJS.Platform, env: NodeJS.Proce
     default:
       return [];
   }
+}
+
+/**
+ * Every place a path leads through on the way to its file, each link and each folder included.
+ * Rejects when the path cannot be followed to its end.
+ */
+async function placesOnTheWay(file: string): Promise<string[]> {
+  const split = (part: string) => part.split(path.sep === "\\" ? /[\\/]/ : "/");
+  const start = path.resolve(file);
+  const places = [await fs.promises.realpath(start)];
+  let at = path.parse(start).root;
+  const ahead = split(start.slice(at.length));
+  let links = 0;
+  while (ahead.length > 0) {
+    const name = ahead.shift();
+    if (!name || name === ".") {
+      continue;
+    }
+    // `at` holds no link, so its parent is the folder the system goes back to
+    const place = name === ".." ? path.dirname(at) : path.join(at, name);
+    places.push(place);
+    if (!(await fs.promises.lstat(place)).isSymbolicLink()) {
+      at = place;
+      continue;
+    }
+    if (++links > MAX_LINKS) {
+      throw Object.assign(new Error(`Too many links in ${file}`), { code: "ELOOP" });
+    }
+    // The same place by the system's own name for the folder: Windows has short names too
+    places.push(path.join(await fs.promises.realpath(at), name));
+    const target = await fs.promises.readlink(place);
+    const root = path.isAbsolute(target) ? path.parse(target).root : "";
+    if (root) {
+      at = path.resolve(at, root);
+    }
+    ahead.unshift(...split(target.slice(root.length)));
+  }
+  return places;
 }
 
 export class CloudflaredService {
@@ -611,7 +654,7 @@ export class CloudflaredService {
     return this.releases[0]?.builds[key] ? key : undefined;
   }
 
-  /** The absolute folders of `PATH`: an empty or relative entry would mean the current folder. */
+  /** The absolute folders of `PATH`: any other entry depends on the current folder or drive. */
   private pathFolders(): string[] {
     const windows = this.platform === "win32";
     // Windows names it `Path`, and only the real process.env ignores letter case
@@ -619,7 +662,7 @@ export class CloudflaredService {
     return value
       .split(windows ? ";" : ":")
       .map((entry) => (windows ? entry.replace(/^"(.*)"$/, "$1") : entry))
-      .filter((entry) => path.isAbsolute(entry));
+      .filter((entry) => (windows ? WINDOWS_FOLDER.test(entry) : path.isAbsolute(entry)));
   }
 
   private async findOwn(): Promise<FindResult | undefined> {
@@ -668,19 +711,14 @@ export class CloudflaredService {
   }
 
   /**
-   * True when nothing may be run from here unchecked: the file is really inside Tunnelfy's
-   * storage, or the path to it stands there (a link in storage that points outside). A file that
-   * cannot be resolved is treated the same way.
+   * True when nothing may be run from here unchecked: the file, or any link or folder on the way to
+   * it, is inside Tunnelfy's storage. A file that cannot be resolved is treated the same way.
    */
   private async leadsIntoStorage(candidate: string): Promise<boolean> {
     let places: string[];
     let storage: string[];
     try {
-      places = [
-        path.resolve(candidate),
-        await fs.promises.realpath(candidate),
-        await fs.promises.realpath(path.dirname(candidate)),
-      ];
+      places = await placesOnTheWay(candidate);
     } catch (error) {
       this.warn(`Skipping ${candidate}: it could not be resolved (${errorCode(error)})`);
       return true;

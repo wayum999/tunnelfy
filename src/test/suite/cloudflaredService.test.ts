@@ -275,16 +275,120 @@ suite("cloudflared service: the user's own cloudflared", () => {
     }
   });
 
+  test("skips a link that passes through the storage folder on its way out of it", async () => {
+    const outside = write(path.join(folder("outside"), "cloudflared"), "1.0.0");
+    const loose = link(outside, path.join(storage, "link"));
+    const inPlace = link(outside, path.join(storage, "cloudflared", CURRENT, "cloudflared"));
+    // Through a linked folder in storage, first by the file's link and then by the PATH entry
+    const linkedFolder = link(path.dirname(outside), path.join(storage, "linked"));
+    link(linkedFolder, path.join(sandbox, "d"));
+    // By relative links, two of them, and in and out again
+    link(path.relative(folder("e"), loose), path.join(folder("e"), "next"));
+    const targets: Record<string, string> = {
+      a: loose,
+      b: inPlace,
+      c: path.join(linkedFolder, "cloudflared"),
+      e: "next",
+      f: "../outside/cloudflared",
+      g: `${folder("storage", "real")}/../../outside/cloudflared`,
+    };
+    for (const [name, target] of Object.entries(targets)) {
+      link(target, path.join(folder(name), "cloudflared"));
+    }
+
+    for (const name of ["a", "b", "c", "d", "e", "g"]) {
+      assert.ok(fs.statSync(path.join(sandbox, name, "cloudflared")).isFile(), `${name} leads nowhere`);
+      assert.deepStrictEqual(await service(onPath(path.join(sandbox, name))).find(), MISSING, name);
+      assert.deepStrictEqual(calls, [], name);
+    }
+    // The same file by a way that never touches storage
+    const direct = path.join(sandbox, "f", "cloudflared");
+    assertFound(await service(onPath(path.dirname(direct))).find(), direct, "path", "1.0.0");
+  });
+
+  test("skips a way through storage in other letter case on macOS and Windows only", async () => {
+    const outside = write(path.join(folder("outside"), "cloudflared"), "1.0.0");
+    const found = link(link(outside, path.join(storage, "link")), path.join(folder("a"), "cloudflared"));
+    const options = { ...onPath(path.dirname(found)), storageDir: folder("Storage") };
+
+    assert.strictEqual((await service({ ...options, platform: "darwin" }).find()).kind, "missing");
+    assert.deepStrictEqual(calls, []);
+    assertFound(await service(options).find(), found, "path", "1.0.0");
+  });
+
+  test("sees a way through a storage folder that is itself a link, by either name", async () => {
+    const real = folder("elsewhere");
+    link(real, storage);
+    const outside = write(path.join(folder("outside"), "cloudflared"), "1.0.0");
+    link(outside, path.join(real, "link"));
+    link(path.join(real, "link"), path.join(folder("a"), "cloudflared"));
+    link(path.join(storage, "link"), path.join(folder("b"), "cloudflared"));
+
+    assert.deepStrictEqual(await service(onPath(folder("a"), folder("b"))).find(), MISSING);
+    assert.deepStrictEqual(calls, []);
+  });
+
+  test("skips links that only lead to each other", async () => {
+    const one = path.join(folder("a"), "cloudflared");
+    const two = path.join(folder("b"), "cloudflared");
+    link(two, one);
+    link(one, two);
+    const own = write(path.join(folder("c"), "cloudflared"), "3.0.0");
+
+    assertFound(await service(onPath(folder("a"), folder("b"), folder("c"))).find(), own, "path", "3.0.0");
+    assert.deepStrictEqual(calls, [own]);
+  });
+
+  test("runs a file behind several links, one of them a folder, by the name found", async () => {
+    write(path.join(folder("opt", "2026.1.0"), "cloudflared"), "2026.1.0");
+    link("2026.1.0", path.join(sandbox, "opt", "current"));
+    link("../opt/current/cloudflared", path.join(folder("shims"), "cloudflared"));
+    const found = link("../shims/cloudflared", path.join(folder("bin"), "cloudflared"));
+    folder("storage");
+
+    assertFound(await service(onPath(path.dirname(found))).find(), found, "path", "2026.1.0");
+  });
+
+  /** Runs with a new folder as the current one: a Windows folder name is a relative one here. */
+  async function inFolder(run: () => Promise<void>): Promise<void> {
+    const before = process.cwd();
+    process.chdir(folder("current"));
+    try {
+      await run();
+    } finally {
+      process.chdir(before);
+    }
+  }
+
   test("reads Windows' Path and runs cloudflared.exe", async () => {
-    write(path.join(folder("a"), "cloudflared"), "1.0.0");
-    const exe = write(path.join(folder("b"), "cloudflared.exe"), "2.0.0", 0o644);
+    await inFolder(async () => {
+      write(path.join("C:\\a", "cloudflared"), "1.0.0");
+      const exe = write(path.join("C:\\b", "cloudflared.exe"), "2.0.0", 0o644);
 
-    const result = await service({
-      platform: "win32",
-      env: { Path: `${folder("a")};"${path.dirname(exe)}"` },
-    }).find();
+      const result = await service({ platform: "win32", env: { Path: 'C:\\a;"C:\\b"' } }).find();
 
-    assertFound(result, exe, "path", "2.0.0");
+      assertFound(result, exe, "path", "2.0.0");
+    });
+  });
+
+  test("takes only Windows folders with a drive or a share from PATH", async () => {
+    await inFolder(async () => {
+      const kept = ["C:\\tools", "d:/tools", "\\\\server\\share", "\\\\server\\share\\tools"];
+      const skipped = ["\\tools", "/tools", "C:tools", "C:", ".", "", "tools", "..\\tools", "\\\\server"];
+      for (const entry of [...kept, ...skipped.filter((name) => name && !name.startsWith("/"))]) {
+        write(path.join(entry, "cloudflared.exe"), "1.0.0");
+      }
+
+      for (const entry of skipped) {
+        const result = await service({ platform: "win32", arch: "x64", env: { PATH: entry } }).find();
+        assert.strictEqual(result.kind, "missing", JSON.stringify(entry));
+      }
+      assert.deepStrictEqual(calls, []);
+      for (const entry of kept) {
+        const result = await service({ platform: "win32", env: { PATH: `\\tools;;${entry}` } }).find();
+        assertFound(result, path.join(entry, "cloudflared.exe"), "path", "1.0.0");
+      }
+    });
   });
 
   test("knows each system's install folders, in order", () => {

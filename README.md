@@ -88,8 +88,6 @@ Managing Cloudflare tunnels directly from a VS Code extension has never been eas
 
 ### 2. Install Cloudflare Tunnel CLI (`cloudflared`)
 
-![Creating a Cloudflare API Token](images/readme/installation/Cloudflare_Token.gif)
-
 1. Follow the instructions in the [Installing Cloudflare Tunnel CLI (`cloudflared`)](#installing-cloudflare-tunnel-cli-cloudflared) section
 
 ### 3. Create a Profile

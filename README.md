@@ -59,7 +59,7 @@ Tunnelfy is an independent open-source project. It is not made by, affiliated wi
 
 ### Docker Integration
 
-- Generate Docker Compose files for any tunnel with one click
+- Generate Docker Compose files for any tunnel
 - Secure token management through environment files
 - Support for both host and container-based services
 - Easy network configuration for Docker environments

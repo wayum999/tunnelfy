@@ -17,6 +17,8 @@
 import * as vscode from "vscode";
 import * as fs from "fs";
 import * as path from "path";
+import { types } from "util";
+import { causeChain, isParseError, redact, withoutQuotation } from "./secrets";
 
 /**
  * LogComponent - Defines different components of the system for organized logging
@@ -40,6 +42,59 @@ export enum LogLevel {
   INFO = 2, // General information about operation progress
   WARN = 3, // Warnings that don't prevent operation but need attention
   ERROR = 4, // Errors that prevent normal operation
+}
+
+const isError = (value: unknown): value is Error =>
+  value instanceof Error || types.isNativeError(value);
+
+/** An error with its stack and every cause, each under the secret rule */
+function describeError(error: Error): string {
+  const chain = causeChain(error);
+  // What wraps a parse error may carry part of what it quoted
+  const parseErrorAt = chain.map(isParseError).lastIndexOf(true);
+  return chain
+    .map((link, depth) => {
+      if (!isError(link)) {
+        return describe(link);
+      }
+      const code = (link as NodeJS.ErrnoException).code;
+      const name = typeof code === "string" ? `${link.name} [${code}]` : link.name;
+      let message = link.message;
+      if (isParseError(link)) {
+        message = "[reason withheld]";
+      } else if (depth < parseErrorAt) {
+        message = withoutQuotation(message);
+      }
+      // Only the frames are taken from the stack: its first lines repeat the message
+      const stack = link.stack ?? "";
+      const messageAt = stack.indexOf(link.message);
+      const frames = stack
+        .slice(messageAt < 0 ? 0 : messageAt + link.message.length)
+        .split("\n")
+        .filter((line) => /^\s+at /.test(line));
+      return [message ? `${name}: ${message}` : name, ...frames].map(redact).join("\n");
+    })
+    .join("\n[cause] ");
+}
+
+/** An extra argument of a log line, as text that holds no secret */
+function describe(value: unknown): string {
+  if (isError(value)) {
+    return describeError(value);
+  }
+  if (typeof value !== "object") {
+    return redact(String(value));
+  }
+  try {
+    return JSON.stringify(value, (_key, item) => {
+      if (isError(item)) {
+        return describeError(item);
+      }
+      return typeof item === "string" ? redact(item) : item;
+    });
+  } catch {
+    return "[value that cannot be written]";
+  }
 }
 
 export class Logger {
@@ -141,7 +196,8 @@ export class Logger {
   }
 
   /**
-   * Formats a log message with timestamp and metadata
+   * Formats a log message with timestamp and metadata. Every line of the Output panel and of the
+   * log file is made here, so that no caller can write a secret into either
    * @param level - The log level string
    * @param component - The component generating the log
    * @param message - The main log message
@@ -154,19 +210,9 @@ export class Logger {
     ...args: any[]
   ): string {
     const timestamp = new Date().toISOString();
-    const formattedArgs = args
-      .map((arg) => {
-        if (arg instanceof Error) {
-          return arg.stack || arg.message;
-        }
-        if (typeof arg === "object") {
-          return JSON.stringify(arg);
-        }
-        return String(arg);
-      })
-      .join(" ");
+    const formattedArgs = args.map(describe).join(" ");
 
-    return `[${timestamp}] [${level}] [${component}] ${message}${formattedArgs ? " " + formattedArgs : ""}`;
+    return `[${timestamp}] [${level}] [${component}] ${redact(message)}${formattedArgs ? " " + formattedArgs : ""}`;
   }
 
   /**
@@ -273,15 +319,14 @@ export class Logger {
     options: { preserveFocus?: boolean } = {},
   ): void {
     if (this.currentLogLevel <= LogLevel.ERROR) {
-      const logMessage = this.formatMessage("ERROR", component, message);
+      const logMessage = this.formatMessage(
+        "ERROR",
+        component,
+        message,
+        ...(error ? [error] : []),
+      );
       this.outputChannel.appendLine(logMessage);
-      if (error) {
-        this.outputChannel.appendLine(error.toString());
-      }
       this.writeToFile(logMessage);
-      if (error) {
-        this.writeToFile(error.toString());
-      }
       // Show output channel for errors, but respect preserveFocus
       this.outputChannel.show(!options.preserveFocus);
     }

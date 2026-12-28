@@ -239,11 +239,12 @@ export class BaseCloudflareService {
 
       const contentType = response.headers.get("content-type");
       if (!contentType || !contentType.includes("application/json")) {
-        // If we get a non-JSON response, try to get the text for better error reporting
+        // The answer itself is never logged: an answer to a token request holds the token
         const text = await response.text();
         this.logger.error(
           LogComponent.API,
-          `Received non-JSON response: ${text.substring(0, 200)}...`,
+          `Received non-JSON response: status ${response.status}, ` +
+            `content type ${contentType ?? "none"}, ${text.length} characters`,
         );
         throw new Error(
           "Invalid API response: Expected JSON but received HTML. Your API token may have expired.",

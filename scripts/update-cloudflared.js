@@ -90,8 +90,8 @@ function programInArchive(archive, file) {
   ) {
     throw new Error(`${file}: the archive does not hold a program named cloudflared`);
   }
-  const next = 512 + Math.ceil(size / 512) * 512;
-  if (tar.subarray(next, next + 512).some((byte) => byte !== 0)) {
+  // After the program come only the zeros that pad and end an archive, as the extension requires
+  if (tar.subarray(512 + size).some((byte) => byte !== 0)) {
     throw new Error(`${file}: the archive holds more than the program`);
   }
   return tar.subarray(512, 512 + size);

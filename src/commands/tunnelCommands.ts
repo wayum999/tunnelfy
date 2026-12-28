@@ -13,6 +13,7 @@ import { Logger, LogComponent } from "../utils/logger";
 import { checkAndPromptCloudflared } from "../utils/cloudflaredUtils";
 import { ServiceGenerator, ServiceType } from "../services/serviceGenerator";
 import { tunnelNameError } from "../services/serviceFiles";
+import { UserCancelledError } from "../utils/errors";
 
 // Type for DNS record QuickPick items
 type DnsRecordQuickPickItem = {
@@ -159,6 +160,9 @@ export function registerTunnelCommands(
             }
           }
         } catch (error) {
+          if (error instanceof UserCancelledError) {
+            return;
+          }
           await Messages.showError(Messages.ERROR_COPY_TOKEN(error));
         }
       },
@@ -762,6 +766,9 @@ export function registerTunnelCommands(
             }
           }
         } catch (error) {
+          if (error instanceof UserCancelledError) {
+            return;
+          }
           await Messages.showError(Messages.ERROR_GENERATE_SERVICE(error));
         }
       },

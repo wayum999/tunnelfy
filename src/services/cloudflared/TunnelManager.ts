@@ -89,7 +89,11 @@ export function buildTunnelRunInvocation(
   };
 }
 
-const QUICK_TUNNEL_URL = /https:\/\/[a-zA-Z0-9-]+\.trycloudflare\.com/;
+/**
+ * A quick tunnel's public address in cloudflared's output. api.trycloudflare.com is
+ * Cloudflare's own service, named in the error when a request to it fails, never a tunnel.
+ */
+const QUICK_TUNNEL_URL = /https:\/\/(?!api\.trycloudflare\.com)[a-zA-Z0-9-]+\.trycloudflare\.com/;
 
 /** Types of events that can be emitted by the tunnel manager */
 export type TunnelEventType = "start" | "stop" | "error" | "status";
@@ -699,7 +703,10 @@ export class TunnelManager {
             fail(new Error(`Port ${port} is already in use`), Messages.QUICK_TUNNEL_PORT_IN_USE(port));
             return;
           }
+          // cloudflared begins every failed request to Cloudflare's service with the first of
+          // these, whatever the cause: no such host, a timeout, a certificate error
           if (
+            errorBuffer.includes("failed to request quick Tunnel") ||
             errorBuffer.includes("connection refused") ||
             errorBuffer.includes("cannot connect to")
           ) {

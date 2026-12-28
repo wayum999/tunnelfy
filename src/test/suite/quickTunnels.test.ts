@@ -196,6 +196,77 @@ suite("Quick Tunnels Test Suite", () => {
       return spawn.children[index];
     }
 
+    const SERVICE_URL = "https://api.trycloudflare.com";
+    // What cloudflared 2026.12.2 writes to stderr before it exits with code 1 when its request
+    // to the service fails (cmd/cloudflared/tunnel/quick_tunnel.go wraps the Go HTTP error)
+    const failedRequest = (cause: string) =>
+      `failed to request quick Tunnel: Post "${SERVICE_URL}/tunnel": ${cause}\n`;
+    const NO_SUCH_HOST = failedRequest("dial tcp: lookup api.trycloudflare.com: no such host");
+
+    /** cloudflared prints these chunks and exits; resolves to how the start ended */
+    async function printAndExit(...chunks: string[]): Promise<{ outcome: string; child: FakeChild }> {
+      const pending = manager.createQuickTunnel(8080).then(
+        (result) => `announced ${result?.tunnelUrl}`,
+        (error: Error) => error.message,
+      );
+      const child = await nextChild(0);
+      for (const chunk of chunks) {
+        child.write(chunk, "stderr");
+        // A real process leaves time between its output and its exit
+        await wait(5);
+      }
+      child.exit(1);
+      return { outcome: await pending, child };
+    }
+
+    async function assertConnectionFailure({ outcome, child }: { outcome: string; child: FakeChild }) {
+      assert.strictEqual(outcome, "Failed to connect to Cloudflare");
+      assert.deepStrictEqual(errors, [Messages.QUICK_TUNNEL_CONNECTION_ERROR]);
+      assert.deepStrictEqual(events.filter((e) => e.type === "start"), [], "start event fired");
+      assert.ok(!infos.some((m) => m.includes(SERVICE_URL)), "service address shown as a tunnel");
+      assert.deepStrictEqual(await manager.getQuickTunnels(), []);
+      assert.deepStrictEqual(manager.listOwnedTunnels(), []);
+      assert.strictEqual(child.exitCode, 1, "child still running");
+    }
+
+    /** The quick tunnels listed after a restart, for children whose earlier session left these logs */
+    async function listAdopted(logs: Record<string, string>) {
+      const startedAt = new Date(2026, 8, 24, 9, 0, 0).getTime();
+      const records = Object.keys(logs).map((file, index) => {
+        const tunnelId = file.split(".")[0];
+        const target = `http://localhost:${tunnelId.split("-")[1]}`;
+        return { tunnelId, pid: 700 + index, startedAt, kind: "quick", target };
+      });
+      const memento = new TestMemento();
+      await memento.update("tunnelfy.ownedTunnels", records);
+      const adoptingRegistry = new TunnelProcessRegistry({
+        memento,
+        logger: mockLogger,
+        spawn: spawn.spawn,
+        kill: kill.kill,
+        probe: async () => ({ state: "alive", executable: "cloudflared", startTimeMs: startedAt }),
+      });
+      const adoptingManager = new TunnelManager(
+        mockContext,
+        mockLogger,
+        mockApiService,
+        mockProfileManager,
+        adoptingRegistry,
+      );
+      const logDir = path.join(mockContext.globalStoragePath, "logs", "tunnels");
+      const files = Object.keys(logs).map((file) => path.join(logDir, file));
+      try {
+        await Promise.all(Object.values(logs).map((text, i) => fs.promises.writeFile(files[i], text)));
+        await adoptingManager.reconcileOwned();
+        assert.strictEqual(adoptingManager.listOwnedTunnels("quick").length, records.length);
+        const listed = await adoptingManager.getQuickTunnels();
+        return listed.map((t) => [t.tunnelId, t.port, t.url, t.tunnelUrl]);
+      } finally {
+        await Promise.all(files.map((file) => fs.promises.rm(file, { force: true })));
+        adoptingRegistry.dispose();
+      }
+    }
+
     async function startHealthy(port: number): Promise<{ tunnelId: string; child: FakeChild }> {
       const index = spawn.children.length;
       const pending = manager.createQuickTunnel(port);
@@ -365,45 +436,63 @@ suite("Quick Tunnels Test Suite", () => {
     });
 
     test("an adopted quick tunnel is listed with the URL from an earlier session's log", async () => {
-      const startedAt = new Date(2026, 8, 24, 9, 0, 0).getTime();
-      const memento = new TestMemento();
-      await memento.update("tunnelfy.ownedTunnels", [
-        { tunnelId: "quick-7070-1", pid: 700, startedAt, kind: "quick", target: "http://localhost:7070" },
-        { tunnelId: "quick-7171-2", pid: 701, startedAt, kind: "quick", target: "http://localhost:7171" },
-      ]);
-      const adoptingRegistry = new TunnelProcessRegistry({
-        memento,
-        logger: mockLogger,
-        spawn: spawn.spawn,
-        kill: kill.kill,
-        probe: async () => ({ state: "alive", executable: "cloudflared", startTimeMs: startedAt }),
-      });
-      const adoptingManager = new TunnelManager(
-        mockContext,
-        mockLogger,
-        mockApiService,
-        mockProfileManager,
-        adoptingRegistry,
-      );
-      const logDir = path.join(mockContext.globalStoragePath, "logs", "tunnels");
       // The URL is only in a rotated file; the second tunnel's log has none
-      const rotated = path.join(logDir, "quick-7070-1.2.log");
-      const noUrl = path.join(logDir, "quick-7171-2.log");
-      await fs.promises.writeFile(rotated, "INF |  https://from-last-session.trycloudflare.com  |\n");
-      await fs.promises.writeFile(noUrl, "INF starting\n");
-      try {
-        await adoptingManager.reconcileOwned();
-        assert.strictEqual(adoptingManager.listOwnedTunnels("quick").length, 2);
-        const listed = await adoptingManager.getQuickTunnels();
-        assert.deepStrictEqual(
-          listed.map((t) => [t.tunnelId, t.port, t.url, t.tunnelUrl]),
-          [["quick-7070-1", 7070, "http://localhost:7070", "https://from-last-session.trycloudflare.com"]],
-        );
-      } finally {
-        await fs.promises.rm(rotated, { force: true });
-        await fs.promises.rm(noUrl, { force: true });
-        adoptingRegistry.dispose();
-      }
+      const listed = await listAdopted({
+        "quick-7070-1.2.log": "INF |  https://from-last-session.trycloudflare.com  |\n",
+        "quick-7171-2.log": "INF starting\n",
+      });
+      assert.deepStrictEqual(listed, [
+        ["quick-7070-1", 7070, "http://localhost:7070", "https://from-last-session.trycloudflare.com"],
+      ]);
+    });
+
+    test("an adopted quick tunnel whose log holds only the service address is not listed (TUNNEL-107)", async () => {
+      assert.deepStrictEqual(await listAdopted({ "quick-7272-3.log": NO_SUCH_HOST }), []);
+    });
+
+    test("an adopted quick tunnel is listed with the real address that follows the service address (TUNNEL-107)", async () => {
+      const listed = await listAdopted({ "quick-7373-4.log": `${NO_SUCH_HOST}INF |  ${URL_A}  |\n` });
+      assert.deepStrictEqual(listed, [["quick-7373-4", 7373, "http://localhost:7373", URL_A]]);
+    });
+
+    test("a failed request is a connection failure, not a tunnel at the service address (TUNNEL-107)", async () => {
+      await assertConnectionFailure(await printAndExit(NO_SUCH_HOST));
+    });
+
+    test("the same when the line arrives split in the middle of the address (TUNNEL-107)", async () => {
+      const at = NO_SUCH_HOST.indexOf("api.trycloudflare.com") + "api.try".length;
+      await assertConnectionFailure(await printAndExit(NO_SUCH_HOST.slice(0, at), NO_SUCH_HOST.slice(at)));
+    });
+
+    for (const [name, cause] of [
+      ["a timeout", "dial tcp 104.16.230.132:443: i/o timeout"],
+      ["a certificate error", "tls: failed to verify certificate: x509: certificate signed by unknown authority"],
+    ]) {
+      test(`a request that fails with ${name} shows the connection failure (TUNNEL-107)`, async () => {
+        await assertConnectionFailure(await printAndExit(failedRequest(cause)));
+      });
+    }
+
+    test("a failed request that was rate limited keeps the rate limit message (TUNNEL-107)", async () => {
+      const { outcome } = await printAndExit(failedRequest("429 Too Many Requests"));
+      assert.strictEqual(outcome, "Rate limit exceeded for quick tunnels");
+      assert.deepStrictEqual(errors, [Messages.QUICK_TUNNEL_RATE_LIMIT]);
+    });
+
+    test("a real address after the service address is the one announced (TUNNEL-107)", async () => {
+      const pending = manager.createQuickTunnel(8080);
+      const child = await nextChild(0);
+      child.write(`INF Requesting ${SERVICE_URL}/tunnel\nINF |  ${URL_A}  |\n`, "stderr");
+      assert.strictEqual((await pending)?.tunnelUrl, URL_A);
+      assert.deepStrictEqual((await manager.getQuickTunnels()).map((t) => t.tunnelUrl), [URL_A]);
+    });
+
+    test("an address whose name only begins with api is a tunnel address (TUNNEL-107)", async () => {
+      const address = "https://api-something.trycloudflare.com";
+      const pending = manager.createQuickTunnel(8080);
+      const child = await nextChild(0);
+      child.write(`INF |  ${address}  |\n`, "stderr");
+      assert.strictEqual((await pending)?.tunnelUrl, address);
     });
 
     test("a quick tunnel that exits on its own fires stop and leaves the list (6.1)", async () => {

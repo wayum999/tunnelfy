@@ -1,5 +1,9 @@
 import * as vscode from "vscode";
 import * as path from "path";
+import type { CloudflaredDownloadErrorKind } from "../services/cloudflared/cloudflaredDownload";
+
+/** Dialogs D1 and D2 open with the same line. */
+const CLOUDFLARED_NEEDED = "Tunnelfy needs cloudflared, and it was not found.";
 
 /**
  * Centralized message management for the extension
@@ -116,6 +120,117 @@ export class Messages {
     "https://developers.cloudflare.com/cloudflare-one/connections/connect-apps/install-and-setup/installation";
   static readonly CLOUDFLARED_VERSION_ERROR =
     "Failed to verify cloudflared installation";
+
+  // The offer to download. `bytes` is the size the built-in list gives.
+  static readonly CLOUDFLARED_OFFER = (version: string, bytes: number) => ({
+    message: CLOUDFLARED_NEEDED,
+    detail:
+      "cloudflared is Cloudflare's tunnel program. " +
+      `Download gets version ${version} (${Math.round(bytes / 1_000_000)} MB) from Cloudflare's release page on GitHub, ` +
+      "checks it, and keeps it in Tunnelfy's own storage on the machine where Tunnelfy runs. " +
+      "Your PATH is not changed and no administrator rights are needed.",
+  });
+  static readonly CLOUDFLARED_NO_BUILD = (system: string) => ({
+    message: CLOUDFLARED_NEEDED,
+    detail:
+      `Cloudflare publishes no cloudflared for ${system}, so Tunnelfy cannot download it. ` +
+      "Install cloudflared yourself, then try again.",
+  });
+  static readonly CLOUDFLARED_DOWNLOAD_ACTION = "Download";
+  static readonly CLOUDFLARED_RETRY_ACTION = "Try Again";
+
+  // Download progress and result
+  static readonly CLOUDFLARED_DOWNLOADING = (version: string, percent: number) =>
+    `Downloading cloudflared ${version} — ${percent}%`;
+  static readonly CLOUDFLARED_CHECKING_FILE = "Checking the file";
+  static readonly CLOUDFLARED_DOWNLOADED = (version: string) =>
+    `cloudflared ${version} was downloaded and checked.`;
+
+  // Download failures
+  static readonly CLOUDFLARED_ERROR_MISMATCH =
+    "The cloudflared download did not match the expected checksum. Tunnelfy deleted it and ran nothing.";
+  static readonly CLOUDFLARED_ERROR_CONNECTION = (code: string) =>
+    `Could not download cloudflared: the connection failed (${code}). Check your network and VS Code's proxy settings.`;
+  static readonly CLOUDFLARED_ERROR_PROXY =
+    'Could not download cloudflared: the proxy asked for a sign-in. Check the proxy settings in VS Code (search Settings for "proxy").';
+  static readonly CLOUDFLARED_ERROR_STATUS = (status: number) =>
+    `Could not download cloudflared: the server answered ${status}.`;
+  static readonly CLOUDFLARED_ERROR_REDIRECT =
+    "Could not download cloudflared: the server redirected to an address Tunnelfy does not accept.";
+  static readonly CLOUDFLARED_ERROR_DISK_FULL =
+    "Could not save cloudflared: the disk is full. It needs about 100 MB free.";
+  static readonly CLOUDFLARED_ERROR_STORAGE = (folder: string, code: string) =>
+    `Could not save cloudflared: Tunnelfy cannot write to its storage folder, ${folder} (${code}).`;
+  static readonly CLOUDFLARED_ERROR_CANNOT_RUN = (version: string, code: string) =>
+    `cloudflared ${version} was downloaded and checked, but this machine would not run it (${code}). ` +
+    "The storage folder may not allow programs to run. Install cloudflared yourself.";
+  static readonly CLOUDFLARED_ERROR_OTHER = (code: string) => `Could not download cloudflared (${code}).`;
+  static readonly CLOUDFLARED_ERROR_STORE_FAILED = (code: string) =>
+    `Could not store the downloaded cloudflared in Tunnelfy's storage folder (${code}). ` +
+    "Another program may be holding or changing the file. Nothing was run.";
+
+  // Stored copies, and a lookup that takes a while
+  static readonly CLOUDFLARED_STORED_COPY_CHANGED =
+    "The cloudflared that Tunnelfy downloaded earlier no longer matches the checked file, so Tunnelfy will not run it.";
+  static readonly CLOUDFLARED_COPY_UNREADABLE = (code: string) =>
+    `Tunnelfy could not read the cloudflared it downloaded earlier (${code}), so it did not run it. The file was left in place.`;
+  static readonly CLOUDFLARED_COPY_WOULD_NOT_RUN = (version: string, code: string) =>
+    `cloudflared ${version}, which Tunnelfy downloaded earlier, would not run on this machine (${code}). The file was left in place.`;
+  static readonly CLOUDFLARED_LOOKING = "Checking for cloudflared";
+
+  // Withdrawn versions
+  static readonly CLOUDFLARED_WITHDRAWN_DOWNLOADING = (old: string, version: string, percent: number) =>
+    `cloudflared ${old} has been withdrawn, so Tunnelfy will not run it. Downloading ${version} — ${percent}%`;
+  static readonly CLOUDFLARED_WITHDRAWN_FAILED = (old: string, version: string, reason: string) =>
+    `cloudflared ${old} has been withdrawn, and Tunnelfy could not download ${version}: ${reason}. Nothing was run.`;
+
+  // Replacing the downloaded copy
+  static readonly CLOUDFLARED_UPDATING = (version: string, percent: number) =>
+    `Updating cloudflared to ${version}. Running tunnels are not affected. — ${percent}%`;
+  static readonly CLOUDFLARED_UPDATED = (version: string) =>
+    `cloudflared was updated to ${version}. Tunnels started from now on use it.`;
+  static readonly CLOUDFLARED_UPDATE_FAILED = (version: string, reason: string, old: string) =>
+    `Could not update cloudflared to ${version}: ${reason}. Tunnelfy is still using ${old}.`;
+
+  // What was found: status bar tooltip, and the answer to "Check for cloudflared"
+  static readonly CLOUDFLARED_FOUND_OWN = (version: string, file: string) =>
+    `Cloudflared ${version} is installed at ${file}`;
+  static readonly CLOUDFLARED_FOUND_DOWNLOADED = (version: string) =>
+    `Tunnelfy is using its downloaded cloudflared ${version}`;
+  static readonly CLOUDFLARED_NOT_INSTALLED = "cloudflared is not installed. Click to set it up.";
+
+  /** Why a download failed, as the withdrawal and update messages put it. */
+  static readonly CLOUDFLARED_FAILURE_REASON = (failure: {
+    kind: CloudflaredDownloadErrorKind;
+    code?: string;
+    status?: number;
+  }): string => {
+    const code = failure.code || "unknown error";
+    switch (failure.kind) {
+      case "mismatch":
+        return "the download did not match the expected checksum";
+      case "connection":
+        return `the connection failed (${code})`;
+      case "proxy":
+        return "the proxy asked for a sign-in";
+      case "status":
+        return `the server answered ${failure.status ?? code}`;
+      case "redirect":
+        return "the server redirected to an address Tunnelfy does not accept";
+      case "disk-full":
+        return "the disk is full";
+      case "storage":
+        return "the storage folder cannot be written";
+      case "cannot-run":
+        return "this machine would not run the new file";
+      case "store-failed":
+        return `the new file could not be stored (${code})`;
+      case "unreadable":
+        return `the copy already there cannot be read (${code})`;
+      default:
+        return code;
+    }
+  };
 
   // Input Messages
   static readonly ADDRESS_INPUT_PROMPT = 

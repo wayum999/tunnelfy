@@ -30,6 +30,7 @@ check_uncommitted_changes || exit 1
 # Run initial tests
 echo -e "${YELLOW}Running initial tests...${NC}"
 run_tests || exit 1
+npm run cloudflared:age || exit 1
 
 # Fetch latest changes from remote
 echo -e "${YELLOW}Fetching latest changes from remote...${NC}"

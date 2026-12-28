@@ -379,7 +379,8 @@
     "lint": "eslint src",
     "package": "vsce package",
     "publish": "vsce publish",
-    "cloudflared:update": "node scripts/update-cloudflared.js"
+    "cloudflared:update": "node scripts/update-cloudflared.js",
+    "cloudflared:age": "node scripts/check-cloudflared-age.js"
   },
   "devDependencies": {
     "@istanbuljs/nyc-config-typescript": "^1.0.2",

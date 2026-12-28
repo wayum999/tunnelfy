@@ -8,6 +8,7 @@ import * as zlib from "zlib";
 const repoRoot = path.resolve(__dirname, "../../../..");
 // The maintainer scripts are plain JavaScript and are never shipped, so they are loaded by path
 const updater = require(path.join(repoRoot, "scripts", "update-cloudflared.js"));
+const ageCheck = require(path.join(repoRoot, "scripts", "check-cloudflared-age.js"));
 
 const sha256 = (data: Buffer): string => crypto.createHash("sha256").update(data).digest("hex");
 
@@ -333,5 +334,86 @@ suite("cloudflared update command", () => {
   test("has a package script", () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
     assert.strictEqual(manifest.scripts["cloudflared:update"], "node scripts/update-cloudflared.js");
+  });
+});
+
+suite("cloudflared release age check", () => {
+  let folder: string;
+  let listPath: string;
+
+  const write = (list: object) => fs.writeFileSync(listPath, JSON.stringify(list));
+  const check = (now: string) => ageCheck.checkCloudflaredAge({ listPath, now: new Date(now) });
+  const lines = (file: string) =>
+    fs.readFileSync(path.join(repoRoot, file), "utf8").split("\n").map((line) => line.trim());
+
+  setup(() => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), "tunnelfy-age-"));
+    listPath = path.join(folder, "cloudflaredReleases.json");
+    write({
+      releases: [
+        { version: "2026.12.2", publishedAt: "2026-12-17T17:26:42Z" },
+        { version: "2025.1.0", publishedAt: "2025-01-05T00:00:00Z" },
+      ],
+    });
+  });
+
+  teardown(() => {
+    fs.rmSync(folder, { recursive: true, force: true });
+  });
+
+  test("passes just under nine months after publication", () => {
+    assert.strictEqual(check("2027-09-17T17:26:41Z"), "2026.12.2");
+    assert.strictEqual(check("2027-09-17T17:26:42Z"), "2026.12.2");
+  });
+
+  test("fails just over nine months after publication and names the update command", () => {
+    assert.throws(
+      () => check("2027-09-17T17:26:43Z"),
+      /2026\.12\.2 was published on 2026-12-17.*npm run cloudflared:update/,
+    );
+  });
+
+  test("counts to the end of a shorter month", () => {
+    write({ releases: [{ version: "2026.5.0", publishedAt: "2026-05-31T12:00:00Z" }] });
+
+    assert.strictEqual(check("2027-02-28T12:00:00Z"), "2026.5.0");
+    assert.throws(() => check("2027-03-01T00:00:00Z"), /more than 9 months ago/);
+  });
+
+  test("fails when the age cannot be told", () => {
+    for (const list of [{ releases: [] }, { releases: [{ version: "2026.12.2" }] }]) {
+      write(list);
+      assert.throws(() => check("2027-01-01T00:00:00Z"), /no publication date/);
+    }
+  });
+
+  test("gives the exit status the release relies on", () => {
+    const quiet = { listPath, log: () => {}, error: () => {} };
+
+    assert.strictEqual(ageCheck.main({ ...quiet, now: new Date("2027-01-01T00:00:00Z") }), 0);
+    assert.strictEqual(ageCheck.main({ ...quiet, now: new Date("2027-12-01T00:00:00Z") }), 1);
+  });
+
+  test("the publish script checks the age before it merges", () => {
+    const script = lines("scripts/merge-to-main-publish.sh");
+    const tests = script.indexOf("run_tests || exit 1");
+    const age = script.indexOf("npm run cloudflared:age || exit 1");
+    const merge = script.indexOf('merge_branch "$CURRENT_BRANCH" "main" || exit 1');
+
+    assert.ok(tests >= 0 && merge >= 0, "the publish script no longer has the expected steps");
+    assert.ok(age > tests && age < merge, "the age check does not run between the tests and the merge");
+  });
+
+  test("CI checks the age only for pull requests to main", () => {
+    const workflow = lines(".github/workflows/ci.yml");
+    const run = workflow.indexOf("run: npm run cloudflared:age");
+
+    assert.ok(run > 0, "CI does not run the age check");
+    assert.strictEqual(
+      workflow[run - 1],
+      "if: github.event_name == 'pull_request' && github.base_ref == 'main'",
+    );
+    const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
+    assert.strictEqual(manifest.scripts["cloudflared:age"], "node scripts/check-cloudflared-age.js");
   });
 });

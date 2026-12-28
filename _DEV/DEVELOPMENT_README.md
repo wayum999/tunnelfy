@@ -33,6 +33,7 @@
   - [Git Workflow](#git-workflow)
   - [Adding New Logging Component](#adding-new-logging-component)
   - [Modifying Tunnel Behavior](#modifying-tunnel-behavior)
+  - [Changing the Tested cloudflared Version](#changing-the-tested-cloudflared-version)
 - [Troubleshooting Development](#troubleshooting-development)
   - [Common Issues](#common-issues)
   - [Debugging Tips](#debugging-tips)
@@ -748,6 +749,8 @@ cloudflare-vscode/
    ./scripts/publish.sh
    ```
 
+   Before the release, the owner tries the download on their Mac with a package built from `development`; without a recorded result there is no release.
+
 ### Adding New Logging Component
 
 1. Add to `LogComponent` enum in `loggingService.ts`:
@@ -770,6 +773,28 @@ cloudflare-vscode/
 2. Add appropriate logging
 3. Update UI in `TunnelTreeDataProvider`
 4. Test with both persistent and quick tunnels
+
+### Changing the Tested cloudflared Version
+
+Each Tunnelfy release downloads one cloudflared version that was tried first. The versions and their checksums are in `src/services/cloudflared/cloudflaredReleases.json`. The first entry is the current version. The file is written only by the command below; never edit it by hand, and never remove an entry, because an older downloaded copy is checked against it.
+
+**To change the version:**
+
+1. Read Cloudflare's release notes for the new version.
+2. Run `npm run cloudflared:update -- <version>`. It downloads all eight builds (about 300 MB) into a temporary folder, compares each with GitHub's digest and the checksum in the release notes, and writes the list only when all of them agree. It runs none of them.
+3. Start a real quick tunnel with the new file. Download the build for your system from Cloudflare's release page, check that its SHA-256 is the one in the new entry (on macOS compare the program unpacked from the archive with `programSha256`), then run `./<file> tunnel --no-autoupdate --url http://localhost:<port>` against a throwaway local page and open the address it prints.
+4. Commit the changed list.
+
+Running the command for a version that is already listed checks it again and makes it the current one. That is how to go back to an earlier version.
+
+**To withdraw a version that is unsafe:**
+
+1. If it is the current version, move to another version first, as above.
+2. Run `npm run cloudflared:update -- --withdraw <version>`. The entry stays in the list, marked, and Tunnelfy never runs that version again. A withdrawn version cannot be made current.
+3. The command prints the older versions that are still allowed. **Withdraw every version that has the flaw.**
+4. Release Tunnelfy: a withdrawal reaches users only with a new release.
+
+**Age check:** Cloudflare supports a cloudflared release for one year. `npm run cloudflared:age` fails when the current version was published more than nine months ago. It runs on pull requests to `main` and in `scripts/merge-to-main-publish.sh`.
 
 ## Troubleshooting Development
 

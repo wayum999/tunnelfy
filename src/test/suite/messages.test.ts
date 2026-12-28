@@ -195,7 +195,112 @@ suite('Messages Test Suite', () => {
         );
     });
 
-    test('showInfo method calls vscode.window.showInformationMessage', async () => {
+    test('cloudflared dialogs carry the approved text', () => {
+    const needed = 'Tunnelfy needs cloudflared, and it was not found.';
+
+    assert.deepStrictEqual(Messages.CLOUDFLARED_OFFER('2026.12.2', 40_733_367), {
+      message: needed,
+      detail:
+        "cloudflared is Cloudflare's tunnel program. Download gets version 2026.12.2 (41 MB) from " +
+        "Cloudflare's release page on GitHub, checks it, and keeps it in Tunnelfy's own storage on the " +
+        'machine where Tunnelfy runs. Your PATH is not changed and no administrator rights are needed.',
+    });
+    assert.deepStrictEqual(Messages.CLOUDFLARED_NO_BUILD('Windows on ARM'), {
+      message: needed,
+      detail:
+        'Cloudflare publishes no cloudflared for Windows on ARM, so Tunnelfy cannot download it. ' +
+        'Install cloudflared yourself, then try again.',
+    });
+    assert.strictEqual(Messages.CLOUDFLARED_DOWNLOAD_ACTION, 'Download');
+    assert.strictEqual(Messages.CLOUDFLARED_RETRY_ACTION, 'Try Again');
+    assert.strictEqual(Messages.CLOUDFLARED_INSTALL_ACTION, 'Installation Instructions');
+  });
+
+  test('the system without a build is named in words', () => {
+    assert.strictEqual(Messages.CLOUDFLARED_SYSTEM_NAME('win32', 'arm64'), 'Windows on ARM');
+    assert.strictEqual(Messages.CLOUDFLARED_SYSTEM_NAME('linux', 'ppc64'), 'Linux on ppc64');
+    assert.strictEqual(Messages.CLOUDFLARED_SYSTEM_NAME('darwin', 'ia32'), 'macOS on ia32');
+    assert.strictEqual(Messages.CLOUDFLARED_SYSTEM_NAME('freebsd', 'x64'), 'freebsd x64');
+  });
+
+  test('cloudflared messages that take values put them where the table does', () => {
+    const cases: [string, string][] = [
+      [Messages.CLOUDFLARED_DOWNLOADING('2.0', 7), 'Downloading cloudflared 2.0 — 7%'],
+      [Messages.CLOUDFLARED_DOWNLOADED('2.0'), 'cloudflared 2.0 was downloaded and checked.'],
+      [
+        Messages.CLOUDFLARED_ERROR_CONNECTION('ECONNRESET'),
+        "Could not download cloudflared: the connection failed (ECONNRESET). Check your network and VS Code's proxy settings.",
+      ],
+      [Messages.CLOUDFLARED_ERROR_STATUS(404), 'Could not download cloudflared: the server answered 404.'],
+      [
+        Messages.CLOUDFLARED_ERROR_STORAGE('/some/folder', 'EACCES'),
+        'Could not save cloudflared: Tunnelfy cannot write to its storage folder, /some/folder (EACCES).',
+      ],
+      [
+        Messages.CLOUDFLARED_ERROR_CANNOT_RUN('2.0', 'EACCES'),
+        'cloudflared 2.0 was downloaded and checked, but this machine would not run it (EACCES). ' +
+          'The storage folder may not allow programs to run. Install cloudflared yourself.',
+      ],
+      [Messages.CLOUDFLARED_ERROR_OTHER('TypeError'), 'Could not download cloudflared (TypeError).'],
+      [
+        Messages.CLOUDFLARED_ERROR_STORE_FAILED('EPERM'),
+        "Could not store the downloaded cloudflared in Tunnelfy's storage folder (EPERM). " +
+          'Another program may be holding or changing the file. Nothing was run.',
+      ],
+      [
+        Messages.CLOUDFLARED_COPY_UNREADABLE('EACCES'),
+        'Tunnelfy could not read the cloudflared it downloaded earlier (EACCES), so it did not run it. The file was left in place.',
+      ],
+      [
+        Messages.CLOUDFLARED_COPY_WOULD_NOT_RUN('1.0', 'exit 1'),
+        'cloudflared 1.0, which Tunnelfy downloaded earlier, would not run on this machine (exit 1). The file was left in place.',
+      ],
+      [
+        Messages.CLOUDFLARED_WITHDRAWN_DOWNLOADING('1.0', '2.0', 50),
+        'cloudflared 1.0 has been withdrawn, so Tunnelfy will not run it. Downloading 2.0 — 50%',
+      ],
+      [
+        Messages.CLOUDFLARED_WITHDRAWN_FAILED('1.0', '2.0', 'the disk is full'),
+        'cloudflared 1.0 has been withdrawn, and Tunnelfy could not download 2.0: the disk is full. Nothing was run.',
+      ],
+      [Messages.CLOUDFLARED_UPDATING('2.0', 0), 'Updating cloudflared to 2.0. Running tunnels are not affected. — 0%'],
+      [Messages.CLOUDFLARED_UPDATED('2.0'), 'cloudflared was updated to 2.0. Tunnels started from now on use it.'],
+      [
+        Messages.CLOUDFLARED_UPDATE_FAILED('2.0', 'the disk is full', '1.0'),
+        'Could not update cloudflared to 2.0: the disk is full. Tunnelfy is still using 1.0.',
+      ],
+      [Messages.CLOUDFLARED_FOUND_OWN('2.0', '/usr/bin/cloudflared'), 'Cloudflared 2.0 is installed at /usr/bin/cloudflared'],
+      [Messages.CLOUDFLARED_FOUND_DOWNLOADED('2.0'), 'Tunnelfy is using its downloaded cloudflared 2.0'],
+    ];
+    for (const [actual, expected] of cases) {
+      assert.strictEqual(actual, expected);
+      assert.ok(!actual.includes('undefined'), actual);
+    }
+  });
+
+  test('every kind of failed download has a reason, with or without a code', () => {
+    const reasons: [Parameters<typeof Messages.CLOUDFLARED_FAILURE_REASON>[0]['kind'], string][] = [
+      ['mismatch', 'the download did not match the expected checksum'],
+      ['connection', 'the connection failed (X1)'],
+      ['proxy', 'the proxy asked for a sign-in'],
+      ['status', 'the server answered 503'],
+      ['redirect', 'the server redirected to an address Tunnelfy does not accept'],
+      ['disk-full', 'the disk is full'],
+      ['storage', 'the storage folder cannot be written'],
+      ['cannot-run', 'this machine would not run the new file'],
+      ['store-failed', 'the new file could not be stored (X1)'],
+      ['unreadable', 'the copy already there cannot be read (X1)'],
+      ['other', 'X1'],
+    ];
+    for (const [kind, expected] of reasons) {
+      const reason = Messages.CLOUDFLARED_FAILURE_REASON({ kind, code: 'X1', status: 503 });
+      assert.strictEqual(reason, expected, kind);
+      const bare = Messages.CLOUDFLARED_FAILURE_REASON({ kind });
+      assert.ok(bare && !bare.includes('undefined') && !bare.includes('()'), `${kind}: ${bare}`);
+    }
+  });
+
+  test('showInfo method calls vscode.window.showInformationMessage', async () => {
         const message = 'Test information message';
         await Messages.showInfo(message);
         

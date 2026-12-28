@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { TunnelManager, StopResult } from "../services/cloudflared";
+import { TunnelManager, StopResult, CloudflaredNotFoundError } from "../services/cloudflared";
 import { CloudflareApiService } from "../services/cloudflareApi";
 import { TokenAuditService } from "../services/tokenAuditService";
 import { copyTokenToClipboard } from "../utils/clipboard";
@@ -533,6 +533,11 @@ export function registerTunnelCommands(
             ),
           );
         } catch (error) {
+          // The user has declined, or has already been told why there is no cloudflared
+          if (error instanceof CloudflaredNotFoundError) {
+            logger.warn(LogComponent.COMMAND, `startTunnel: nothing was started: ${error.message}`);
+            return;
+          }
           logger.error(
             LogComponent.COMMAND,
             `startTunnel failed: ${error instanceof Error ? error.message : String(error)}`,

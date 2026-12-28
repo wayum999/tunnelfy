@@ -2,6 +2,13 @@
 
 All notable changes to the "tunnelfy" extension will be documented in this file.
 
+## [Unreleased]
+
+- NEW: If you do not have `cloudflared`, Tunnelfy offers to download it. It gets one tested version from Cloudflare's release page on GitHub, checks it against a checksum built into the extension, and keeps it in Tunnelfy's own storage. A `cloudflared` you installed is still used first, and installing it yourself still works.
+- NEW: When a Tunnelfy update brings a newer tested version, the downloaded copy is replaced without asking, with a message.
+- UPDATED: A `cloudflared` placed by hand in the `bin` folder of Tunnelfy's storage is no longer used. Put it on your `PATH` instead.
+- UPDATED: The message about a missing `cloudflared` no longer has "Do not remind me". The `tunnelfy.checkCloudflared` setting still turns the early check off.
+
 ## [0.2.6] - 2026-12-28
 
 - FIXED: Tunnels on Mac and Linux no longer drop when cloudflared updates itself. On Mac and Linux, a cloudflared you installed by hand no longer updates itself while Tunnelfy runs it, so update it yourself.

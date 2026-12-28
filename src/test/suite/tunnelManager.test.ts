@@ -13,6 +13,21 @@ import { Logger, LogComponent } from "../../utils/logger";
 import { TunnelProcessRegistry } from "../../services/cloudflared/TunnelProcessRegistry";
 import { TestMemento } from "./testUtils";
 import { createFakeKill, createFakeSpawn, FakeSpawn } from "./fakeProcess";
+import { CloudflaredNotFoundError } from "../../services/cloudflared/TunnelManager";
+import { requireCloudflared } from "../../utils/cloudflaredUtils";
+import { Messages } from "../../utils/messages";
+import {
+  CloudflaredFixture,
+  CURRENT,
+  fakeWindow,
+  FakeWindow,
+  needsPosix,
+  OLDER,
+  program,
+  release,
+  stubCheckCloudflaredSetting,
+  until,
+} from "./cloudflaredFixture";
 
 suite("TunnelManager Test Suite", () => {
   let tunnelManager: TunnelManager;
@@ -303,6 +318,171 @@ suite("TunnelManager Test Suite", () => {
       spawnSpy.restore();
       pathStub.restore();
     }
+  });
+
+  // The real lookup and dialogs as `locate`: only the child processes, the download and what the
+  // user sees are stood in for.
+  suite("starts run only a cloudflared the service handed out", () => {
+    let sandbox: sinon.SinonSandbox;
+    let window: FakeWindow;
+    let fixture: CloudflaredFixture;
+    let spawn: FakeSpawn;
+    let registry: TunnelProcessRegistry;
+    let manager: TunnelManager;
+    let kill: ReturnType<typeof createFakeKill>;
+
+    setup(function () {
+      needsPosix(this);
+      sandbox = sinon.createSandbox();
+      window = fakeWindow(sandbox);
+      fixture = new CloudflaredFixture().install();
+      spawn = createFakeSpawn();
+      kill = createFakeKill(() => spawn.children);
+      registry = new TunnelProcessRegistry({
+        memento: new TestMemento(),
+        logger: mockLogger,
+        spawn: spawn.spawn,
+        kill: kill.kill,
+        probe: async () => ({ state: "dead" }),
+      });
+      manager = new TunnelManager(mockContext, mockLogger, mockApiService, mockProfileManager, registry, {
+        locate: () => requireCloudflared(mockLogger),
+        quickTunnelUrlTimeoutMs: 50,
+      });
+    });
+
+    teardown(() => {
+      sandbox.restore();
+      registry.dispose();
+      manager.dispose();
+      fixture.dispose();
+    });
+
+    const starts: Array<[string, () => Promise<unknown>]> = [
+      ["runTunnel", () => manager.runTunnel("test-tunnel-id", 8080)],
+      ["createQuickTunnel", () => manager.createQuickTunnel(8080)],
+    ];
+
+    /** Refused for want of cloudflared: nothing spawned, recorded or announced */
+    async function assertStartsNothing(start: () => Promise<unknown>): Promise<void> {
+      await assert.rejects(start(), CloudflaredNotFoundError);
+      assert.deepStrictEqual(spawn.children.map((child) => child.command), [], "something was spawned");
+      assert.deepStrictEqual(registry.list(), []);
+      assert.ok(
+        !window.shown.some((shown) => shown.message === Messages.QUICK_TUNNEL_STARTING(undefined, 8080)),
+        "a start was announced",
+      );
+    }
+
+    test("a manager that was given no lookup starts nothing", async () => {
+      manager.dispose();
+      manager = new TunnelManager(mockContext, mockLogger, mockApiService, mockProfileManager, registry, {
+        quickTunnelUrlTimeoutMs: 50,
+      });
+
+      await assertStartsNothing(() => manager.createQuickTunnel(8080));
+    });
+
+    for (const [name, start] of starts) {
+      test(`an altered stored copy starts no tunnel (${name})`, async () => {
+        fixture.store(CURRENT, Buffer.from("x".repeat(program(CURRENT).length)));
+
+        await assertStartsNothing(start);
+      });
+
+      test(`a cancelled dialog starts no tunnel (${name})`, async () => {
+        await assertStartsNothing(start);
+
+        assert.strictEqual(window.shown.length, 1);
+        assert.deepStrictEqual(fixture.urls, []);
+      });
+
+      test(`a window closed during the check starts no tunnel (${name})`, async () => {
+        fixture.store(CURRENT);
+        fixture.duringCheck = () => fixture.service.dispose();
+
+        await assertStartsNothing(start);
+      });
+
+      test(`a window closed as the check ends starts no tunnel (${name})`, async () => {
+        fixture.store(CURRENT);
+        const find = fixture.service.find.bind(fixture.service);
+        sandbox.stub(fixture.service, "find").callsFake(async () => {
+          const result = await find();
+          fixture.service.dispose();
+          return result;
+        });
+
+        await assertStartsNothing(start);
+      });
+    }
+
+    test("a checked copy is what gets started, with self-update off", async () => {
+      const stored = fixture.store(CURRENT);
+
+      await manager.runTunnel("test-tunnel-id", 8080);
+
+      assert.deepStrictEqual(spawn.children.map((child) => child.command), [stored]);
+      assert.ok(spawn.children[0].args.includes("--no-autoupdate"));
+    });
+
+    test("with checkCloudflared off, a missing cloudflared still brings the offer at the start", async () => {
+      stubCheckCloudflaredSetting(sandbox, false);
+
+      for (const [, start] of starts) {
+        await assertStartsNothing(start);
+      }
+
+      const offer = Messages.CLOUDFLARED_OFFER(CURRENT, program(CURRENT).length).message;
+      assert.deepStrictEqual(window.shown.map((shown) => shown.message), [offer, offer]);
+    });
+
+    test("a replacement and a withdrawal leave a running tunnel alone", async () => {
+      const older = fixture.store(OLDER);
+      await manager.runTunnel("test-tunnel-id", 8080);
+      const untouched = () => {
+        assert.deepStrictEqual(spawn.children.map((child) => child.command), [older]);
+        assert.deepStrictEqual(kill.calls, [], "a process was signalled");
+        assert.strictEqual(spawn.children[0].exitCode, null);
+        assert.ok(registry.isOwned("test-tunnel-id"), "the tunnel is no longer owned");
+      };
+
+      // The replacement
+      await until(
+        () => window.shown.some((shown) => shown.message === Messages.CLOUDFLARED_UPDATED(CURRENT)),
+        "the replacement",
+      );
+      untouched();
+
+      // A later release withdraws the version the tunnel runs, and it is the only copy left
+      fs.unlinkSync(fixture.storedFile(CURRENT));
+      const later = new CloudflaredFixture({
+        storageDir: fixture.storage,
+        releases: [release(CURRENT), release(OLDER, true)],
+      }).install();
+      try {
+        assert.strictEqual(await requireCloudflared(mockLogger), fixture.storedFile(CURRENT));
+        assert.strictEqual(later.urls.length, 1, "the withdrawn copy was not replaced");
+        untouched();
+      } finally {
+        later.dispose();
+      }
+    });
+
+    test("a second start during the dialog is refused and records nothing", async () => {
+      let close!: () => void;
+      window.answer = () => new Promise((resolve) => (close = () => resolve(undefined)));
+      const first = assert.rejects(manager.runTunnel("test-tunnel-id", 8080), CloudflaredNotFoundError);
+      await until(() => window.shown.length === 1, "the offer");
+
+      await assert.rejects(manager.runTunnel("test-tunnel-id", 8080), /already/);
+
+      assert.strictEqual(window.shown.length, 1);
+      assert.deepStrictEqual(registry.list(), []);
+      assert.strictEqual(spawn.children.length, 0);
+      close();
+      await first;
+    });
   });
 
   test("buildTunnelRunInvocation keeps the token out of args and in env", () => {

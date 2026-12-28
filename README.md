@@ -73,7 +73,7 @@ Tunnelfy is an independent open-source project. It is not made by, affiliated wi
 
 1. VS Code (v1.85.0 or higher)
 2. A Cloudflare account with API key access
-3. Cloudflare Tunnel CLI (`cloudflared`) installed
+3. Cloudflare Tunnel CLI (`cloudflared`). If you do not have it, Tunnelfy [offers to download it](#2-install-cloudflare-tunnel-cli-cloudflared)
 4. (Optional) Docker and Docker Compose for containerized tunnels
 
 ## Getting Started
@@ -87,7 +87,27 @@ Tunnelfy is an independent open-source project. It is not made by, affiliated wi
 
 ### 2. Install Cloudflare Tunnel CLI (`cloudflared`)
 
-1. Follow the instructions in the [Installing Cloudflare Tunnel CLI (`cloudflared`)](#installing-cloudflare-tunnel-cli-cloudflared) section
+You do not have to install it yourself. When an action needs `cloudflared` and none is found, Tunnelfy asks whether to download it. Nothing is downloaded until you choose **Download**.
+
+- **What is downloaded:** one version of `cloudflared` that was tested with your Tunnelfy release, from Cloudflare's release page on GitHub. Tunnelfy checks the file against a checksum built into the extension before it runs it. Your `PATH` is not changed and no administrator rights are needed.
+- **Your own `cloudflared` comes first:** Tunnelfy looks on your `PATH` and in the usual install folders, and uses its downloaded copy only when it finds none there. It never changes a `cloudflared` you installed.
+- **Updates:** when a Tunnelfy update brings a newer tested version, the downloaded copy is replaced without asking, and a message tells you. Running tunnels are not affected. A version that has been withdrawn as unsafe is not run, even if its replacement cannot be downloaded.
+- **Installing it yourself** still works: see [Installing Cloudflare Tunnel CLI (`cloudflared`)](#installing-cloudflare-tunnel-cli-cloudflared). That is the only way on a system Cloudflare publishes no build for, such as Windows on ARM.
+
+#### Where the downloaded copy is kept
+
+It is in the `cloudflared` folder inside Tunnelfy's storage, on the machine where Tunnelfy runs. For VS Code the storage folder is:
+
+- Linux: `~/.config/Code/User/globalStorage/willbot.tunnelfy`
+- macOS: `~/Library/Application Support/Code/User/globalStorage/willbot.tunnelfy`
+- Windows: `%APPDATA%\Code\User\globalStorage\willbot.tunnelfy`
+- Remote SSH, WSL and containers: `~/.vscode-server/data/User/globalStorage/willbot.tunnelfy` on the remote side
+
+Other editors and VS Code Insiders use their own folder in place of `Code` or `.vscode-server`.
+
+#### Deleting the downloaded copy
+
+Stop your tunnels, then delete the `cloudflared` folder inside that storage folder. Uninstalling Tunnelfy does not delete it. The next time an action needs `cloudflared` and you have none of your own, Tunnelfy offers the download again.
 
 ### 3. Create a Profile
 
@@ -356,7 +376,7 @@ To copy the URL of a quick tunnel, use the copy button on its row in the Quick T
 
 5. **Quick Tunnel Issues**
 
-   - Verify cloudflared is installed and accessible
+   - Check that `cloudflared` was found: hover the cloud icon in the status bar
    - Check if the port is already in use
    - Look for rate limiting messages in the output
    - Ensure you have a stable internet connection
@@ -449,7 +469,9 @@ If you encounter any issues or have suggestions, please:
 
 Cloudflare Tunnel CLI (`cloudflared`) allows you to securely control exposing local applications to the internet without opening firewall ports. It is an essential part of Tunnelfy functionality.
 
-Tunnelfy starts only when you open one of its views or run one of its commands, not when VS Code starts, and it checks for `cloudflared` only when an action needs it (you can turn the check off with the `tunnelfy.checkCloudflared` setting). Tunnels a window starts are stopped when that window closes or reloads. If VS Code crashes instead, any Tunnelfy tunnels it left running are picked up the next time the Tunnelfy view is opened or a Tunnelfy command runs.
+You need these steps only if you would rather install it yourself instead of letting [Tunnelfy download it](#2-install-cloudflare-tunnel-cli-cloudflared), or if there is no build for your system.
+
+Tunnelfy starts only when you open one of its views or run one of its commands, not when VS Code starts, and it checks for `cloudflared` only when an action needs it. With the `tunnelfy.checkCloudflared` setting off, it looks only when a tunnel starts. Tunnels a window starts are stopped when that window closes or reloads. If VS Code crashes instead, any Tunnelfy tunnels it left running are picked up the next time the Tunnelfy view is opened or a Tunnelfy command runs.
 
 ### Linux Installation
 

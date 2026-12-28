@@ -1,7 +1,6 @@
 import * as vscode from "vscode";
 import { TunnelManager, TunnelEvent, StopResult } from "../services/cloudflared";
 import { Logger, LogComponent } from "../utils/logger";
-import { Messages } from "../utils/messages";
 
 /**
  * Represents a quick tunnel item in the tree view
@@ -196,55 +195,6 @@ export class QuickTunnelTreeDataProvider
    */
   async addQuickTunnel(portOrUrl: number | string, name?: string): Promise<void> {
     try {
-      // Check for cloudflared installation first
-      try {
-        await this.tunnelManager.checkCloudflared();
-      } catch (error: unknown) {
-        const platform = process.platform;
-        let installInstructions = "";
-
-        switch (platform) {
-          case "darwin":
-            installInstructions = Messages.CLOUDFLARED_INSTALL_DARWIN;
-            break;
-          case "win32":
-            installInstructions = Messages.CLOUDFLARED_INSTALL_WIN32;
-            break;
-          case "linux":
-            installInstructions = Messages.CLOUDFLARED_INSTALL_LINUX;
-            break;
-          default:
-            installInstructions = Messages.CLOUDFLARED_INSTALL_DEFAULT;
-        }
-
-        const CLOUDFLARED_INSTALL_URL = Messages.CLOUDFLARED_INSTALL_DOCS;
-
-        const response = await vscode.window.showErrorMessage(
-          Messages.CLOUDFLARED_NOT_FOUND.message,
-          {
-            modal: true,
-            detail: installInstructions,
-          },
-          Messages.CLOUDFLARED_INSTALL_ACTION,
-        );
-
-        if (response === Messages.CLOUDFLARED_INSTALL_ACTION) {
-          await vscode.env.openExternal(
-            vscode.Uri.parse(CLOUDFLARED_INSTALL_URL),
-          );
-        }
-
-        const errorMessage =
-          error instanceof Error ? error.message : String(error);
-        this.logger.warn(
-          LogComponent.EXTENSION,
-          `Cloudflared not found during quick tunnel creation: ${errorMessage}`,
-          { preserveFocus: true },
-        );
-        return;
-      }
-
-      // Create the tunnel if cloudflared is installed
       await this.tunnelManager.createQuickTunnel(portOrUrl, name);
       this.refresh();
     } catch (error) {

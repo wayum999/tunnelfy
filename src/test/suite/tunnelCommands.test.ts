@@ -11,7 +11,24 @@ import { TunnelTreeItem } from "../../views/tunnelTreeView";
 import { QuickTunnelTreeItem } from "../../views/quickTunnelTreeView";
 import { Messages } from "../../utils/messages";
 import { OwnedTunnelRecord } from "../../services/cloudflared";
-import { waitForExtensionActivation } from "./testUtils";
+import { TestMemento, waitForExtensionActivation } from "./testUtils";
+import * as path from "path";
+import { registerTunnelCommands } from "../../commands/tunnelCommands";
+import { registerQuickTunnelCommands } from "../../commands/quickTunnelCommands";
+import { QuickTunnelTreeDataProvider } from "../../views/quickTunnelTreeView";
+import { TunnelManager } from "../../services/cloudflared";
+import { TunnelProcessRegistry } from "../../services/cloudflared/TunnelProcessRegistry";
+import { requireCloudflared } from "../../utils/cloudflaredUtils";
+import {
+  CloudflaredFixture,
+  CURRENT,
+  fakeWindow,
+  FakeWindow,
+  needsPosix,
+  program,
+  stubCheckCloudflaredSetting,
+} from "./cloudflaredFixture";
+import { createFakeSpawn, createRecordingLogger, FakeSpawn } from "./fakeProcess";
 
 suite("Tunnel commands", () => {
   test("generateDockerCompose/generateSystemService pass the tree item's id and name", () => {
@@ -110,6 +127,107 @@ suite("Tunnel commands", () => {
       );
       assert.deepStrictEqual(items.map((i) => i.label), ["mine"]);
     });
+  });
+
+  // The commands of the compiled source, over the real lookup and dialogs, so that what follows a
+  // declined dialog is seen from the command down to the start
+  suite("a declined cloudflared dialog ends the action quietly (2.4)", () => {
+    const offer = Messages.CLOUDFLARED_OFFER(CURRENT, program(CURRENT).length).message;
+    let sandbox: sinon.SinonSandbox;
+    let window: FakeWindow;
+    let fixture: CloudflaredFixture;
+    let spawn: FakeSpawn;
+    let registry: TunnelProcessRegistry;
+    let handlers: Map<string, (...args: unknown[]) => Promise<unknown>>;
+    let quickTunnels: QuickTunnelTreeDataProvider;
+    let manager: TunnelManager;
+
+    setup(function () {
+      needsPosix(this);
+      sandbox = sinon.createSandbox();
+      window = fakeWindow(sandbox);
+      fixture = new CloudflaredFixture().install();
+      spawn = createFakeSpawn();
+      const logger = createRecordingLogger().logger;
+      registry = new TunnelProcessRegistry({ memento: new TestMemento(), logger, spawn: spawn.spawn });
+
+      handlers = new Map();
+      sandbox.stub(vscode.commands, "registerCommand").callsFake(((id: string, handler: () => Promise<unknown>) => {
+        handlers.set(id, handler);
+        return { dispose: () => undefined };
+      }) as never);
+      sandbox.stub(vscode.window, "createTreeView").returns({ dispose: () => undefined } as never);
+      sandbox.stub(vscode.window, "showInputBox").callsFake(async (options) => {
+        if (options?.prompt === Messages.ADDRESS_INPUT_PROMPT) {
+          return "8080";
+        }
+        return options?.placeHolder === "myapp" ? "app" : "";
+      });
+      sandbox.stub(vscode.window, "showQuickPick").callsFake((async (items: any[]) => items[0]) as never);
+
+      const context = {
+        subscriptions: [],
+        globalStoragePath: path.join(fixture.root, "state"),
+        globalState: new TestMemento(),
+      } as unknown as vscode.ExtensionContext;
+      const apiService = {
+        listTunnels: async () => [{ id: "tunnel-id", name: "web", connections: [] }],
+        listZones: async () => [{ id: "zone-id", name: "example.com" }],
+        listDnsRecords: async () => [],
+        createCnameRecord: async () => {},
+        getTunnelInfo: async () => ({ id: "tunnel-id", name: "web", account_tag: "account" }),
+        getTunnelToken: async () => "token",
+      } as any;
+      const profileManager = {
+        getActiveProfile: async () => "profile",
+        getProfileAccountId: async () => "account",
+      } as any;
+      manager = new TunnelManager(context, logger, apiService, profileManager, registry, {
+        locate: () => requireCloudflared(logger),
+      });
+      quickTunnels = new QuickTunnelTreeDataProvider(manager);
+      registerTunnelCommands(
+        context,
+        manager,
+        apiService,
+        {} as any,
+        profileManager,
+        { refresh: async () => {} } as any,
+        {} as any,
+        logger,
+      );
+      registerQuickTunnelCommands(context, quickTunnels);
+    });
+
+    teardown(() => {
+      sandbox.restore();
+      quickTunnels.dispose();
+      registry.dispose();
+      manager.dispose();
+      fixture.dispose();
+    });
+
+    for (const [start, commandId] of [
+      ["named start", "tunnelfy.startTunnel"],
+      ["quick start", "tunnelfy.createQuickTunnel"],
+    ]) {
+      for (const checkEarly of [true, false]) {
+        const when = checkEarly ? "at the early check" : "at the start itself";
+        test(`a declined ${start} shows one dialog and no error, ${when}`, async () => {
+          if (!checkEarly) {
+            stubCheckCloudflaredSetting(sandbox, false);
+          }
+
+          await handlers.get(commandId)!();
+
+          assert.deepStrictEqual(
+            window.shown.map((shown) => shown.message),
+            [offer],
+          );
+          assert.strictEqual(spawn.children.length, 0);
+        });
+      }
+    }
   });
 
   // The activated extension runs from its own bundle, so these stub vscode.window,

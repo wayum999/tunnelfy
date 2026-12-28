@@ -1,0 +1,47 @@
+name: Real download
+
+# Tries the real cloudflared download on Windows and macOS: download, check, version, quick tunnel,
+# stop. A maintainer starts it on purpose by pushing a branch under real-download/; no ordinary push
+# or pull request runs it. See _DEV/DEVELOPMENT_README.md.
+on:
+  push:
+    branches: ["real-download/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  real-download:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      TUNNELFY_REAL_DOWNLOAD: "1"
+      TUNNELFY_NETWORK_TESTS: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Not `npm test`: its clean-up is written for Unix, and only one suite is wanted here
+      - name: Build
+        run: npm run compile && npm run compile-tests
+
+      # The last line makes a run in which the suite was skipped, or never loaded, a failure
+      - name: Download, start a quick tunnel and stop it
+        shell: bash
+        run: |
+          set -o pipefail
+          npx vscode-test --run out/test/test/suite/realDownload.test.js 2>&1 | tee real-download.log
+          grep -q "real-download: PASSED" real-download.log

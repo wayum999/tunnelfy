@@ -12,7 +12,6 @@
  * 2. Profile CRUD operations
  * 3. Active profile management
  * 4. Profile validation
- * 5. Cloudflared installation checks
  * 
  * Security features:
  * - API keys stored in VS Code's secure storage
@@ -23,11 +22,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as os from 'os';
-import * as cp from 'child_process';
-import { promisify } from 'util';
 import { Logger, LogComponent } from '../utils/logger';
-
-const exec = promisify(cp.exec);
 
 /**
  * Interface representing a Cloudflare profile
@@ -400,36 +395,5 @@ export class ProfileManager {
             this.logger.error(LogComponent.PROFILE, `Failed to update API key for profile ${name}:`, error);
             throw error;
         }
-    }
-
-    /**
-     * Checks if cloudflared is installed
-     * @returns true if cloudflared is installed and accessible
-     */
-    async isCloudflaredInstalled(): Promise<boolean> {
-        // On Linux, check common installation paths if the direct command fails
-        const checkPaths = process.platform === 'linux' ? [
-            'cloudflared',
-            '/usr/local/bin/cloudflared',
-            '/usr/bin/cloudflared',
-            '/opt/cloudflared/bin/cloudflared',
-            `${process.env.HOME}/.local/bin/cloudflared`,
-            '/snap/bin/cloudflared'
-        ] : ['cloudflared'];
-        
-        for (const cloudflaredPath of checkPaths) {
-            try {
-                await exec(`${cloudflaredPath} --version`);
-                this.logger.info(LogComponent.PROFILE, `Cloudflared is installed${cloudflaredPath !== 'cloudflared' ? ` at ${cloudflaredPath}` : ''}`);
-                return true;
-            } catch (error) {
-                // Continue to next path
-                continue;
-            }
-        }
-        
-        // If we get here, cloudflared was not found in any location
-        this.logger.error(LogComponent.PROFILE, 'Cloudflared is not installed', 'Not found in PATH or common locations');
-        return false;
     }
 }

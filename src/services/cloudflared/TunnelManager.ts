@@ -15,7 +15,6 @@ import {
   TunnelKind,
   DEFAULT_STOP_TIMEOUT_MS,
 } from './TunnelProcessRegistry';
-import * as util from 'util';
 import { Messages } from '../../utils/messages';
 import { CloudflareTunnel as ApiTunnel } from '../cloudflareApi/types';
 
@@ -128,6 +127,7 @@ export class TunnelManager {
   private readonly announcedQuickTunnels = new Map<string, { tunnelUrl: string; name?: string }>();
   /** Last millisecond used in a quick tunnel id, so two attempts never share an id */
   private lastQuickTunnelMs = 0;
+  private readonly locate: () => Promise<string>;
 
   constructor(
     private context: vscode.ExtensionContext,
@@ -135,8 +135,17 @@ export class TunnelManager {
     private apiService: CloudflareApiService,
     private profileManager: ProfileManager,
     registry?: TunnelProcessRegistry,
-    options: { quickTunnelUrlTimeoutMs?: number } = {},
+    options: {
+      quickTunnelUrlTimeoutMs?: number;
+      /** The cloudflared to run, asked for at each start; without it nothing can be started */
+      locate?: () => Promise<string>;
+    } = {},
   ) {
+    this.locate =
+      options.locate ??
+      (async () => {
+        throw new CloudflaredNotFoundError();
+      });
     this.tunnelLogger = new TunnelLogger(logger, context.globalStoragePath);
     this.tunnelConfig = new TunnelConfig(
       context,
@@ -275,59 +284,11 @@ export class TunnelManager {
     }
 
   /**
-   * Checks if cloudflared is installed and available
-   * @returns Path to cloudflared executable
-   * @throws Error if cloudflared is not found
+   * The cloudflared to run now. Every start takes its path from here and nowhere else.
+   * @throws CloudflaredNotFoundError if there is none that may be run
    */
-  async checkCloudflared(): Promise<string> {
-    return this.findCloudflaredPath();
-  }
-
-  /**
-   * Locates the cloudflared executable
-   * @returns Path to the cloudflared executable
-   * @throws Error if cloudflared is not found
-   * @private
-   */
-  private async findCloudflaredPath(): Promise<string> {
-    const platform = process.platform;
-    const isWindows = platform === "win32";
-    const cloudflaredName = isWindows ? "cloudflared.exe" : "cloudflared";
-
-    // Check in extension's global storage first
-    const storagePath = path.join(
-      this.context.globalStoragePath,
-      "bin",
-      cloudflaredName,
-    );
-    if (fs.existsSync(storagePath)) {
-      return storagePath;
-    }
-
-    // Check in PATH
-    const which = require("which");
-    try {
-      return await which(cloudflaredName);
-    } catch {
-      // On Linux, check common installation paths
-      if (platform === "linux") {
-        const commonPaths = [
-          '/usr/local/bin/cloudflared',
-          '/usr/bin/cloudflared',
-          '/opt/cloudflared/bin/cloudflared',
-          `${process.env.HOME}/.local/bin/cloudflared`,
-          '/snap/bin/cloudflared'
-        ];
-        
-        for (const checkPath of commonPaths) {
-          if (fs.existsSync(checkPath)) {
-            return checkPath;
-          }
-        }
-      }
-      
-      throw new CloudflaredNotFoundError();
-    }
+  private findCloudflaredPath(): Promise<string> {
+    return this.locate();
   }
 
   /**
@@ -671,39 +632,14 @@ export class TunnelManager {
         }
       }
 
+      // Asked for before anything is announced: without it there is no attempt
+      const cloudflaredPath = await this.findCloudflaredPath();
+
       Messages.showInfo(Messages.QUICK_TUNNEL_STARTING(name, port));
       this.logger.info(
         LogComponent.TUNNEL,
         `Starting quick tunnel${name ? ` "${name}"` : ""} for ${targetUrl}`,
       );
-
-      // Find cloudflared
-      this.logger.debug(
-        LogComponent.TUNNEL,
-        "Looking for cloudflared executable...",
-      );
-      const cloudflaredPath = await this.findCloudflaredPath();
-      this.logger.debug(
-        LogComponent.TUNNEL,
-        `Found cloudflared at: ${cloudflaredPath}`,
-      );
-
-      // Test cloudflared version
-      try {
-        const { stdout } = await util.promisify(cp.exec)(
-          `${JSON.stringify(cloudflaredPath)} --version`,
-        );
-        this.logger.debug(
-          LogComponent.TUNNEL,
-          `Cloudflared version: ${stdout}`,
-        );
-      } catch (error) {
-        this.logger.error(
-          LogComponent.TUNNEL,
-          `Failed to get cloudflared version: ${error}`,
-        );
-        throw new Error("Failed to verify cloudflared installation");
-      }
 
       // Build the command arguments
       const args = ["tunnel", "--no-autoupdate", "--url", targetUrl];

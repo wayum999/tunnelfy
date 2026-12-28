@@ -28,10 +28,12 @@ import { registerQuickTunnelCommands } from './commands/quickTunnelCommands';
 import { Messages } from './utils/messages';
 import { SystemServiceGenerator } from './services/systemServiceGenerator';
 import { ServiceGenerator } from './services/serviceGenerator';
-import { checkAndPromptCloudflared, setCloudflaredStatusBarItem } from './utils/cloudflaredUtils';
+import { CloudflaredService } from './services/cloudflared/CloudflaredService';
+import { checkAndPromptCloudflared, initCloudflaredUi, requireCloudflared } from './utils/cloudflaredUtils';
 
 let cloudflaredStatusBarItem: vscode.StatusBarItem;
 let tunnelManager: TunnelManager | undefined;
+let cloudflaredService: CloudflaredService | undefined;
 
 /** Upper bound on how long deactivation waits for owned tunnels to stop */
 export const DEACTIVATE_STOP_TIMEOUT_MS = 3000;
@@ -58,14 +60,19 @@ export async function activate(context: vscode.ExtensionContext) {
         100
     );
     context.subscriptions.push(cloudflaredStatusBarItem);
-    setCloudflaredStatusBarItem(cloudflaredStatusBarItem);
 
     try {
         // Initialize core services
+        // Building the service and its dialogs looks for nothing: that waits for an action
+        const cloudflared = new CloudflaredService({ storageDir: context.globalStorageUri.fsPath, logger });
+        cloudflaredService = cloudflared;
+        initCloudflaredUi(cloudflared, cloudflaredStatusBarItem);
         const profileManager = new ProfileManager(context);
         const apiService = new CloudflareApiService(context, profileManager);
         const tokenAuditService = new TokenAuditService(context);
-        const manager = new TunnelManager(context, logger, apiService, profileManager);
+        const manager = new TunnelManager(context, logger, apiService, profileManager, undefined, {
+            locate: () => requireCloudflared(logger),
+        });
         tunnelManager = manager;
         const serviceGenerator = new ServiceGenerator(manager, apiService);
 
@@ -206,6 +213,9 @@ export function deactivate(): Promise<void> {
     if (cloudflaredStatusBarItem) {
         cloudflaredStatusBarItem.dispose();
     }
+    // First: a download in progress stops, and a start still waiting for cloudflared spawns nothing
+    cloudflaredService?.dispose();
+    cloudflaredService = undefined;
     const manager = tunnelManager;
     tunnelManager = undefined;
     // Disposed only once its tunnels are stopped: the stop path still reports through its listener

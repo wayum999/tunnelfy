@@ -325,6 +325,14 @@ suite("TunnelLogger Test Suite", () => {
     const tunnelId = "rotating-tunnel";
     const smallLogger = new TunnelLogger(mockLogger, testWorkspaceDir, { maxLogSize: 4096 });
     const lineCount = 300; // ~14 KB: three or four rotations, within maxLogFiles
+    // Each size check, with the rotation it may start: nothing else tells when the last one is over
+    const checks: Promise<void>[] = [];
+    const checkAndRotate = (smallLogger as any).checkAndRotateLogs.bind(smallLogger);
+    (smallLogger as any).checkAndRotateLogs = (id: string) => {
+      const check = checkAndRotate(id);
+      checks.push(check);
+      return check;
+    };
     try {
       for (let i = 0; i < lineCount; i++) {
         assert.doesNotThrow(() => smallLogger.appendOutput(tunnelId, `output-line-${i.toString().padStart(4, "0")} ${"x".repeat(30)}\n`));
@@ -337,9 +345,9 @@ suite("TunnelLogger Test Suite", () => {
           assert.ok(stream.listenerCount("error") > 0, "stream without an error listener");
         }
       }
-      // Wait for any rotation still in flight, then flush
-      for (let i = 0; i < 50 && (smallLogger as any).rotationBuffers.size > 0; i++) {
-        await wait(50);
+      // Wait for every rotation, also one started by the output held back during another, then flush
+      for (let i = 0; i < checks.length; i++) {
+        await checks[i];
       }
       await smallLogger.closeStream(tunnelId);
 

@@ -400,6 +400,16 @@ suite("Tunnel commands", () => {
         expected: Messages.QUICK_TUNNEL_RATE_LIMIT,
       },
       {
+        name: "the port is already in use",
+        then: printAndExit("listen tcp 127.0.0.1:8080: bind: address already in use\n"),
+        expected: Messages.QUICK_TUNNEL_PORT_IN_USE(8080),
+      },
+      {
+        name: "cloudflared exits without a word",
+        then: (child) => child.exit(1),
+        expected: general("Unknown error occurred"),
+      },
+      {
         name: "cloudflared exits with any other error",
         then: printAndExit("something broke\n"),
         expected: general("something broke"),

@@ -472,6 +472,29 @@ suite('Messages Test Suite', () => {
             });
         }
 
+        test('a parse error that a wrapper copied or carries', async () => {
+            const cause = await thrownBy(() => JSON.parse('{"result":XQZTOKEN}'));
+            // The first two lose the name; the last two keep it only on the cause
+            const wrapped = [
+                new Error(`Could not read the answer: ${cause}`),
+                new Error('Could not read the answer', { cause: new Error(cause.message) }),
+                new Error(cause.message.slice(0, 40), { cause }),
+                new Error('Could not write', { cause: new Error('Could not read', { cause }) }),
+            ];
+            for (const error of wrapped) {
+                assert.deepStrictEqual(await onScreen(Messages.ERROR_GENERATE_SERVICE(error)), [
+                    'Failed to generate service file',
+                ]);
+            }
+        });
+
+        test('the address of a quick tunnel does not count as a key', async () => {
+            const reason = 'No answer from https://rural-hearings-concentrations-distributed.trycloudflare.com';
+            assert.deepStrictEqual(await onScreen(Messages.ERROR_GENERIC(new Error(reason))), [
+                `An error occurred: ${reason}`,
+            ]);
+        });
+
         test('the ids in a request that timed out are still shown', async () => {
             const reason =
                 'Cloudflare API request timed out after 15s: GET /accounts/0123456789abcdef0123456789abcdef' +

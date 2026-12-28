@@ -3,6 +3,7 @@ import * as path from "path";
 import * as fsPromises from "fs/promises";
 import { Logger, LogComponent } from "../../utils/logger";
 import * as crypto from "crypto";
+import { withoutUrlPassword } from "../../utils/secrets";
 
 /**
  * TunnelLogger - Manages logging for Cloudflare tunnels
@@ -144,7 +145,9 @@ export class TunnelLogger {
     details?: any,
   ): Promise<void> {
     const timestamp = new Date().toISOString();
-    const logMessage = `[${timestamp}] Tunnel ${tunnelId}: ${event}${details ? ` - ${JSON.stringify(details)}` : ""}\n`;
+    // This line does not go through the logger's formatting, and a target URL may carry a password
+    const line = `[${timestamp}] Tunnel ${tunnelId}: ${event}${details ? ` - ${JSON.stringify(details)}` : ""}`;
+    const logMessage = `${withoutUrlPassword(line)}\n`;
 
     // Pass preserveFocus option if it exists in details
     const preserveFocus = details?.preserveFocus;

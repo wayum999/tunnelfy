@@ -13,6 +13,8 @@ All notable changes to the "tunnelfy" extension will be documented in this file.
 - UPDATED: The message about a missing `cloudflared` no longer has "Do not remind me". The `tunnelfy.checkCloudflared` setting still turns the early check off.
 - FIXED: Error messages now say why something failed, or what to try. Before, you saw only a headline such as "An error occurred". A reason that may hold a key or token is left out.
 - FIXED: When the connection to Cloudflare hangs, a quick tunnel now says that it could not connect, not just that an error occurred.
+- FIXED: When a request fails, an API key or tunnel token that the error quotes is no longer written to the Output panel or the log file.
+- FIXED: Pressing Cancel while copying a token or generating a service file no longer shows an error.
 
 ## [0.2.6] - 2026-12-28
 

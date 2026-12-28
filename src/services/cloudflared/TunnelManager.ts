@@ -110,6 +110,30 @@ export function buildTunnelRunInvocation(
  */
 const QUICK_TUNNEL_URL = /https:\/\/(?!api\.trycloudflare\.com)[a-zA-Z0-9-]+\.trycloudflare\.com/;
 
+/** A line cloudflared logged, with its level. Its final error may follow as a plain line. */
+const CLOUDFLARED_LOG_LINE = /^(?:\d{4}-\d{2}-\d{2}T\S+ )?(DBG|INF|WRN|ERR|FTL|PNC) (.*)$/;
+
+/**
+ * The error in what cloudflared printed before it exited: its plain lines if there are any, else
+ * the lines above information level, else everything it printed.
+ */
+function cloudflaredError(output: string): string {
+  const plain: string[] = [];
+  const serious: string[] = [];
+  for (const line of output.split(/\r?\n/)) {
+    const logged = line.match(CLOUDFLARED_LOG_LINE);
+    if (!logged) {
+      if (line.trim()) {
+        plain.push(line);
+      }
+    } else if (logged[1] !== "DBG" && logged[1] !== "INF") {
+      serious.push(logged[2]);
+    }
+  }
+  const reported = plain.length ? plain : serious;
+  return (reported.length ? reported.join("\n") : output).trim();
+}
+
 /** Types of events that can be emitted by the tunnel manager */
 export type TunnelEventType = "start" | "stop" | "error" | "status";
 
@@ -732,8 +756,9 @@ export class TunnelManager {
             return;
           }
         }
+        // On screen only the error: cloudflared's information lines would bury it
         const errorMessage = errorBuffer
-          ? errorBuffer.trim()
+          ? cloudflaredError(errorBuffer)
           : "Unknown error occurred";
         fail(
           new Error(

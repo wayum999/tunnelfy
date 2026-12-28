@@ -1,26 +1,15 @@
 import * as vscode from "vscode";
 import * as path from "path";
 import type { CloudflaredDownloadErrorKind } from "../services/cloudflared/cloudflaredDownload";
+import { mayHoldSecret } from "./secrets";
 
 /** Dialogs D1 and D2 open with the same line. */
 const CLOUDFLARED_NEEDED = "Tunnelfy needs cloudflared, and it was not found.";
 
-/**
- * Text that must not reach the screen: a Bearer header holds the API key; an env value refused for
- * a null byte is the tunnel token; "eyJ" begins a tunnel token; an API key is a run of 37 or more
- * characters, longer than any id; and a URL may carry a password.
- */
-const MAY_HOLD_SECRET =
-  /Bearer |without null bytes|eyJ[A-Za-z0-9+\/_-]{8}|[A-Za-z0-9_-]{37}|\/\/[^\s\/]*@/;
-
 /** What failed, and why when the reason is safe to show. */
 function failed(what: string, error: unknown): string {
-  // A JSON parse error quotes the response it could not read, which may be the token itself
-  if (error instanceof Error && error.name === "SyntaxError") {
-    return what;
-  }
   const reason = (error instanceof Error ? error.message : String(error)).replace(/^(Error: )+/, "");
-  return reason && !MAY_HOLD_SECRET.test(reason) ? `${what}: ${reason}` : what;
+  return reason && !mayHoldSecret(error) ? `${what}: ${reason}` : what;
 }
 
 /**

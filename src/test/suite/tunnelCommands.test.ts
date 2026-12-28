@@ -316,7 +316,8 @@ suite("Tunnel commands", () => {
   // One error message for one failed start, whichever of the two forms was typed (TUNNEL-109)
   suite("a failed quick tunnel start shows exactly one error", () => {
     const URL_A = "https://alpha-bravo.trycloudflare.com";
-    const general = (detail: string) => Messages.ERROR_GENERIC(detail);
+    const general = (reason: string) => `An error occurred: ${reason}`;
+    const advice = ({ message, detail }: { message: string; detail: string }) => `${message}. ${detail}`;
     let sandbox: sinon.SinonSandbox;
     let window: FakeWindow;
     let spawn: FakeSpawn;
@@ -376,7 +377,7 @@ suite("Tunnel commands", () => {
 
     const failures: Array<{
       name: string;
-      expected: { message: string; detail?: string };
+      expected: string;
       spawnFails?: boolean;
       then?: (child: FakeChild) => void;
     }> = [
@@ -387,22 +388,22 @@ suite("Tunnel commands", () => {
         then: printAndExit(
           'failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": dial tcp: no such host\n',
         ),
-        expected: Messages.QUICK_TUNNEL_CONNECTION_ERROR,
+        expected: advice(Messages.QUICK_TUNNEL_CONNECTION_ERROR),
       },
       {
         name: "the request is rate limited (429 Too Many Requests)",
         then: printAndExit("ERR 429 Too Many Requests\n"),
-        expected: Messages.QUICK_TUNNEL_RATE_LIMIT,
+        expected: advice(Messages.QUICK_TUNNEL_RATE_LIMIT),
       },
       {
         name: "the request is rate limited (cloudflared 2026.12.2)",
         then: printAndExit("quick tunnel provisioning failed with status 429\n"),
-        expected: Messages.QUICK_TUNNEL_RATE_LIMIT,
+        expected: advice(Messages.QUICK_TUNNEL_RATE_LIMIT),
       },
       {
         name: "the port is already in use",
         then: printAndExit("listen tcp 127.0.0.1:8080: bind: address already in use\n"),
-        expected: Messages.QUICK_TUNNEL_PORT_IN_USE(8080),
+        expected: advice(Messages.QUICK_TUNNEL_PORT_IN_USE(8080)),
       },
       {
         name: "cloudflared exits without a word",
@@ -420,6 +421,20 @@ suite("Tunnel commands", () => {
         expected: general("Quick tunnel exited right after reporting its URL"),
       },
     ];
+
+    test("says on screen why it failed, not only that it did", async () => {
+      address = "8080";
+      spawn.queue.push("error");
+
+      await create();
+
+      // VS Code shows the detail of a message only in a modal dialog
+      const onScreen = window.shown
+        .filter((shown) => shown.kind === "error")
+        .map((shown) => (shown.modal ? `${shown.message} ${shown.detail}` : shown.message));
+      assert.strictEqual(onScreen.length, 1);
+      assert.match(onScreen[0], /spawn ENOENT/);
+    });
 
     for (const input of ["8080", "http://localhost:8080"]) {
       for (const { name, spawnFails, then, expected } of failures) {
@@ -442,8 +457,8 @@ suite("Tunnel commands", () => {
           assert.deepStrictEqual(
             window.shown
               .filter((shown) => shown.kind === "error")
-              .map(({ message, detail }) => ({ message, detail })),
-            [{ message: expected.message, detail: expected.detail }],
+              .map(({ message, modal }) => ({ message, modal })),
+            [{ message: expected, modal: false }],
           );
           assert.deepStrictEqual(manager.listOwnedTunnels(), []);
         });

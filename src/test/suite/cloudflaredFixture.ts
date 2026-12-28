@@ -234,7 +234,8 @@ export function fakeWindow(sandbox: sinon.SinonSandbox): FakeWindow {
     const shown: Shown = {
       kind,
       message,
-      ...(options?.detail && { detail: options.detail }),
+      // VS Code shows the detail of a message only in a modal dialog
+      ...(options?.modal && options.detail ? { detail: options.detail } : {}),
       modal: options?.modal === true,
       buttons: rest as string[],
     };

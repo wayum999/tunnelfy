@@ -56,7 +56,7 @@ Managing Cloudflare tunnels directly from a VS Code extension has never been eas
 - Manage permanent and quick tunnels
 - Securely access tunnel tokens for configuration
 - View detailed tunnel information
-- Run tunnels with persistent background operation
+- Keep a tunnel running outside VS Code with a generated Docker Compose or systemd service
 
 ### Docker Integration
 

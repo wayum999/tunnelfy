@@ -103,7 +103,7 @@
         <figure class="shot">
           <picture>
             <source media="(max-width: 760px)" srcset="/assets/quick-row-narrow.webp" width="470" height="56">
-            <img src="/assets/quick-row.webp" width="716" height="76" loading="lazy" alt="Quick Tunnels view with one running tunnel on port 8080, its trycloudflare.com address, and buttons to copy the address or stop it">
+            <img src="/assets/quick-row.webp" width="716" height="76" loading="lazy" alt="Quick Tunnels view with one running tunnel on port 8080, its trycloudflare.com address">
           </picture>
         </figure>
       </article>
@@ -118,6 +118,7 @@
     env_file:
       - cloudflare.my-app.env
     restart: unless-stopped</code></pre>
+        <p>This works as is with Docker Desktop. With Docker Engine on Linux, <code>host.docker.internal</code> also needs an <code>extra_hosts</code> entry: <code>host.docker.internal:host-gateway</code>.</p>
       </article>
 
       <article>
@@ -170,10 +171,10 @@ ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate --url http://localho
     <section class="wrap" id="security">
       <h2>Where your tokens are kept</h2>
       <ul>
-        <li>Your API token and account ID are kept in VS Code's secret storage.</li>
+        <li>Your API token is kept in VS Code's secret storage.</li>
         <li>Tunnel tokens are fetched from Cloudflare when needed and written only to files you ask for. A running tunnel gets its token through an environment variable, not on the command line.</li>
         <li>Generating a Docker Compose or systemd setup writes the tunnel token to an <code>.env</code> file in your open folder. On Linux and macOS only your user can read it. In a Git repository Tunnelfy offers to add it to <code>.gitignore</code>. With no folder open, the files open unsaved in the editor.</li>
-        <li>Copy Token warns you first, then clears the clipboard after 30 seconds if it still holds the token.</li>
+        <li>Copy Token warns you first, then clears the clipboard after 30 seconds if it still holds the token. Keep the window open until then, because closing or reloading it cancels the clearing.</li>
       </ul>
     </section>
 
@@ -184,7 +185,7 @@ ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate --url http://localho
       <p>Yes. Tunnelfy is free and MIT-licensed. Cloudflare sets <a href="https://www.cloudflare.com/plans/">its own prices and limits</a> for your Cloudflare account.</p>
 
       <h3>Do I need a Cloudflare account or a domain?</h3>
-      <p>For permanent tunnels you need a Cloudflare account and an API token, and a domain on that account to give the tunnel its own hostname.</p>
+      <p>For permanent tunnels you need a Cloudflare account and an API token, and a domain on that account to give the tunnel its own hostname. A quick tunnel needs neither: Cloudflare assigns a temporary trycloudflare.com address.</p>
 
       <h3>What is the difference between a quick tunnel and a permanent tunnel?</h3>
       <p>A quick tunnel gives a local port a temporary address that changes each time, and Cloudflare says it is for testing and development. A permanent tunnel is saved in your Cloudflare account, has a name, and can be started again.</p>

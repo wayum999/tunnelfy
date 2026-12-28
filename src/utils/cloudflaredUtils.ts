@@ -26,13 +26,25 @@ const describe = ({ source, version, path }: Usable): string =>
     ? Messages.CLOUDFLARED_FOUND_DOWNLOADED(version)
     : Messages.CLOUDFLARED_FOUND_OWN(version, path);
 
+/** One action's way to a cloudflared, from its lookup to the last answer it waits for */
+interface Action {
+  /** When it last set to work, counted over the window: only the latest one sets the status bar */
+  turn: number;
+  outcome: Promise<Usable | undefined>;
+}
+
 /** One window's dialogs over one service */
 class CloudflaredUi {
-  /** Shared by every caller that asks while it is open: one dialog, one download, one outcome */
-  private pending: Promise<Usable | undefined> | undefined;
+  /**
+   * The action whose lookup, dialog or download is open: whoever asks meanwhile joins it, for one
+   * dialog, one download and one outcome. It is empty while an action only waits for the answer to
+   * a failure message.
+   */
+  private working: Action | undefined;
+  private turns = 0;
   private unreadableWarned = false;
-  /** An older copy is replaced at most once in a window, however that attempt ends */
-  private replacementTried = false;
+  /** The one replacement of an older copy that a window tries, however it ends */
+  private replacement: Promise<void> | undefined;
 
   constructor(
     private readonly service: CloudflaredService,
@@ -41,18 +53,41 @@ class CloudflaredUi {
 
   /** The cloudflared to use, or undefined once there is none and the user knows why. */
   async obtain(logger: Logger): Promise<Usable | undefined> {
-    this.pending ??= this.resolve(logger).finally(() => {
-      this.pending = undefined;
-    });
-    const usable = await this.pending;
+    const usable = await (this.working ?? this.begin(logger)).outcome;
     // The last thing before a path goes out: nothing is handed to a window that is closing
     return this.service.disposed ? undefined : usable;
   }
 
-  private async resolve(logger: Logger): Promise<Usable | undefined> {
+  private begin(logger: Logger): Action {
+    const action: Action = {
+      turn: 0,
+      // Begun a moment later, so that the action is in its place before anything looks at it
+      outcome: Promise.resolve()
+        .then(() => this.resolve(logger, action))
+        .finally(() => this.stepAside(action)),
+    };
+    this.setToWork(action);
+    return action;
+  }
+
+  private setToWork(action: Action): void {
+    action.turn = ++this.turns;
+    this.working = action;
+  }
+
+  private stepAside(action: Action): void {
+    if (this.working === action) {
+      this.working = undefined;
+    }
+  }
+
+  private async resolve(logger: Logger, action: Action): Promise<Usable | undefined> {
     try {
-      const usable = await this.lookUpAndOffer(logger);
-      this.showStatus(usable);
+      const usable = await this.lookUpAndOffer(logger, action);
+      // An old message answered late says nothing about what a later action has found
+      if (action.turn === this.turns) {
+        this.showStatus(usable);
+      }
       return usable;
     } catch (error) {
       // A disposed service rejects: the window is closing and there is nobody to tell
@@ -63,7 +98,7 @@ class CloudflaredUi {
     }
   }
 
-  private async lookUpAndOffer(logger: Logger): Promise<Usable | undefined> {
+  private async lookUpAndOffer(logger: Logger, action: Action): Promise<Usable | undefined> {
     for (;;) {
       const result = await this.lookUp();
       if (result.discarded) {
@@ -80,18 +115,20 @@ class CloudflaredUi {
           }
           logger.debug(LogComponent.EXTENSION, `Using cloudflared ${result.version} at ${result.path}`);
           return { path: result.path, version: result.version, source: result.source };
-        case "unusable":
-          if (await this.reportUnusable(result)) {
+        case "unusable": {
+          const next = await this.afterFailure(action, this.reportUnusable(result));
+          if (next === "again") {
             continue;
           }
-          return undefined;
+          return next?.outcome;
+        }
         case "withdrawn":
           logger.warn(LogComponent.EXTENSION, `cloudflared ${result.version} has been withdrawn`);
           this.reportPassedOver(result.passedOver);
-          return this.replaceWithdrawn(logger, result.version);
+          return this.replaceWithdrawn(logger, action, result.version);
         case "missing":
           this.reportPassedOver(result.passedOver);
-          return this.offerDownload(logger);
+          return this.offerDownload(logger, action);
       }
     }
   }
@@ -134,27 +171,26 @@ class CloudflaredUi {
     }
   }
 
-  /** The current version's copy is there but no use. True when the user wants another look. */
-  private async reportUnusable(result: Extract<FindResult, { kind: "unusable" }>): Promise<boolean> {
+  /** The current version's copy is there but no use. Answers with the button pressed. */
+  private reportUnusable(
+    result: Extract<FindResult, { kind: "unusable" }>,
+  ): Thenable<string | undefined> {
     const buttons = [Messages.CLOUDFLARED_RETRY_ACTION, Messages.CLOUDFLARED_INSTALL_ACTION];
-    let choice: string | undefined;
     if (result.reason === "unreadable") {
       // It is why the action ends, so it is said every time
       this.unreadableWarned = true;
-      choice = await vscode.window.showWarningMessage(
+      return vscode.window.showWarningMessage(
         Messages.CLOUDFLARED_COPY_UNREADABLE(result.code),
         ...buttons,
       );
-    } else {
-      choice = await vscode.window.showErrorMessage(
-        Messages.CLOUDFLARED_ERROR_CANNOT_RUN(result.version, result.code),
-        ...buttons,
-      );
     }
-    return this.wantsRetry(choice);
+    return vscode.window.showErrorMessage(
+      Messages.CLOUDFLARED_ERROR_CANNOT_RUN(result.version, result.code),
+      ...buttons,
+    );
   }
 
-  private async offerDownload(logger: Logger): Promise<Usable | undefined> {
+  private async offerDownload(logger: Logger, action: Action): Promise<Usable | undefined> {
     const offer = this.service.offer;
     if (!offer) {
       const system = Messages.CLOUDFLARED_SYSTEM_NAME(this.service.platform, this.service.arch);
@@ -184,27 +220,31 @@ class CloudflaredUi {
     if (choice !== Messages.CLOUDFLARED_DOWNLOAD_ACTION) {
       return undefined;
     }
-    return this.download(logger, offer.version);
+    return this.download(logger, action, offer.version);
   }
 
   /**
    * The only copy is one that must not be run. The user chose the download when they got it, so the
    * current version is fetched without asking again, before the action goes on.
    */
-  private async replaceWithdrawn(logger: Logger, old: string): Promise<Usable | undefined> {
+  private async replaceWithdrawn(
+    logger: Logger,
+    action: Action,
+    old: string,
+  ): Promise<Usable | undefined> {
     const offer = this.service.offer;
     // Without a build for this system there is nothing to fetch, which the offer says
-    return offer ? this.download(logger, offer.version, old) : this.offerDownload(logger);
+    return offer
+      ? this.download(logger, action, offer.version, old)
+      : this.offerDownload(logger, action);
   }
 
   /** Fetches the current version while the older copy stays in use. Never tried twice. */
   private replaceInBackground(logger: Logger, old: string): void {
     const offer = this.service.offer;
-    if (this.replacementTried || !offer) {
-      return;
+    if (!this.replacement && offer) {
+      this.replacement = this.replace(logger, offer.version, old);
     }
-    this.replacementTried = true;
-    void this.replace(logger, offer.version, old);
   }
 
   private async replace(logger: Logger, version: string, old: string): Promise<void> {
@@ -234,10 +274,14 @@ class CloudflaredUi {
    */
   private async download(
     logger: Logger,
+    action: Action,
     version: string,
     withdrawn?: string,
   ): Promise<Usable | undefined> {
     for (;;) {
+      // Never two downloads at once: one that replaces an older copy is waited for first, and
+      // what it stored is not fetched again
+      await this.replacement;
       try {
         const copy = await this.downloadWithProgress((percent) =>
           withdrawn
@@ -255,11 +299,14 @@ class CloudflaredUi {
           return undefined;
         }
         logFailure(logger, failure);
-        const again = withdrawn
-          ? await this.reportWithdrawnFailure(failure, withdrawn, version)
-          : await this.reportFailure(failure, version);
-        if (!again) {
-          return undefined;
+        const next = await this.afterFailure(
+          action,
+          withdrawn
+            ? this.reportWithdrawnFailure(failure, withdrawn, version)
+            : this.reportFailure(failure, version),
+        );
+        if (next !== "again") {
+          return next?.outcome;
         }
       }
     }
@@ -301,80 +348,88 @@ class CloudflaredUi {
     );
   }
 
-  /** Says why a download failed. True when the user wants to try again. */
-  private async reportFailure(failure: CloudflaredDownloadError, version: string): Promise<boolean> {
+  /** Says why a download failed. Answers with the button pressed. */
+  private reportFailure(
+    failure: CloudflaredDownloadError,
+    version: string,
+  ): Thenable<string | undefined> {
     const retry = Messages.CLOUDFLARED_RETRY_ACTION;
     const instructions = Messages.CLOUDFLARED_INSTALL_ACTION;
     const error = (message: string, ...buttons: string[]) =>
       vscode.window.showErrorMessage(message, ...buttons);
     const code = failure.code ?? UNKNOWN_CODE;
-    let choice: string | undefined;
     switch (failure.kind) {
       case "mismatch":
-        choice = await error(Messages.CLOUDFLARED_ERROR_MISMATCH, retry, instructions);
-        break;
+        return error(Messages.CLOUDFLARED_ERROR_MISMATCH, retry, instructions);
       case "connection":
-        choice = await error(Messages.CLOUDFLARED_ERROR_CONNECTION(code), retry, instructions);
-        break;
+        return error(Messages.CLOUDFLARED_ERROR_CONNECTION(code), retry, instructions);
       case "proxy":
-        choice = await error(Messages.CLOUDFLARED_ERROR_PROXY, retry, instructions);
-        break;
+        return error(Messages.CLOUDFLARED_ERROR_PROXY, retry, instructions);
       case "status":
-        choice = await error(Messages.CLOUDFLARED_ERROR_STATUS(failure.status ?? 0), retry, instructions);
-        break;
+        return error(Messages.CLOUDFLARED_ERROR_STATUS(failure.status ?? 0), retry, instructions);
       case "redirect":
         // Trying again would be sent the same way
-        choice = await error(Messages.CLOUDFLARED_ERROR_REDIRECT, instructions);
-        break;
+        return error(Messages.CLOUDFLARED_ERROR_REDIRECT, instructions);
       case "disk-full":
-        choice = await error(Messages.CLOUDFLARED_ERROR_DISK_FULL, retry, instructions);
-        break;
+        return error(Messages.CLOUDFLARED_ERROR_DISK_FULL, retry, instructions);
       case "storage":
-        choice = await error(
+        return error(
           Messages.CLOUDFLARED_ERROR_STORAGE(this.service.storageDir, code),
           retry,
           instructions,
         );
-        break;
       case "cannot-run":
-        choice = await error(Messages.CLOUDFLARED_ERROR_CANNOT_RUN(version, code), retry, instructions);
-        break;
+        return error(Messages.CLOUDFLARED_ERROR_CANNOT_RUN(version, code), retry, instructions);
       case "store-failed":
-        choice = await error(Messages.CLOUDFLARED_ERROR_STORE_FAILED(code), retry, instructions);
-        break;
+        return error(Messages.CLOUDFLARED_ERROR_STORE_FAILED(code), retry, instructions);
       case "unreadable":
         this.unreadableWarned = true;
-        choice = await vscode.window.showWarningMessage(
+        return vscode.window.showWarningMessage(
           Messages.CLOUDFLARED_COPY_UNREADABLE(code),
           retry,
           instructions,
         );
-        break;
       default:
-        choice = await error(Messages.CLOUDFLARED_ERROR_OTHER(code), retry, instructions);
+        return error(Messages.CLOUDFLARED_ERROR_OTHER(code), retry, instructions);
     }
-    return this.wantsRetry(choice);
   }
 
-  private async reportWithdrawnFailure(
+  private reportWithdrawnFailure(
     failure: CloudflaredDownloadError,
     old: string,
     version: string,
-  ): Promise<boolean> {
+  ): Thenable<string | undefined> {
     const reason = Messages.CLOUDFLARED_FAILURE_REASON(failure);
-    const choice = await vscode.window.showErrorMessage(
+    return vscode.window.showErrorMessage(
       Messages.CLOUDFLARED_WITHDRAWN_FAILED(old, version, reason),
       Messages.CLOUDFLARED_RETRY_ACTION,
       Messages.CLOUDFLARED_INSTALL_ACTION,
     );
-    return this.wantsRetry(choice);
   }
 
-  private async wantsRetry(choice: string | undefined): Promise<boolean> {
+  /**
+   * Waits for the answer to a failure message, which may never come: VS Code puts some of these
+   * out of sight. The action steps aside meanwhile, so that a later one looks for itself. After
+   * Try Again it is "again" for this action to try once more, or the action that is at work by
+   * then, whose outcome this one shares.
+   */
+  private async afterFailure(
+    action: Action,
+    answer: Thenable<string | undefined>,
+  ): Promise<Action | "again" | undefined> {
+    this.stepAside(action);
+    const choice = await answer;
     if (choice === Messages.CLOUDFLARED_INSTALL_ACTION) {
       await this.openInstructions();
     }
-    return choice === Messages.CLOUDFLARED_RETRY_ACTION;
+    if (choice !== Messages.CLOUDFLARED_RETRY_ACTION) {
+      return undefined;
+    }
+    if (this.working) {
+      return this.working;
+    }
+    this.setToWork(action);
+    return "again";
   }
 
   private async openInstructions(): Promise<void> {

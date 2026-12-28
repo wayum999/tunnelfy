@@ -393,6 +393,159 @@ suite("cloudflared dialogs", () => {
     });
   });
 
+  suite("a failure message nobody has answered", () => {
+    /** The failure messages still open, oldest first: call one to press its button */
+    let open: Array<(button?: string) => void>;
+    const stored = () => fixture.storedFile(CURRENT);
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+    const bytesArriving = (download: number) =>
+      until(() => window.progress[download]?.messages.length === 2, "bytes arriving");
+
+    /** Modal dialogs are answered in turn; every other message with buttons stays open */
+    function leaveFailuresOpen(...dialogAnswers: (string | undefined | Promise<string | undefined>)[]) {
+      open = [];
+      window.answer = (shown) =>
+        shown.modal ? dialogAnswers.shift() : new Promise<string | undefined>((press) => open.push(press));
+    }
+
+    /** An action whose download was refused by the server, with that message still open */
+    async function failedDownload(): Promise<{ path: Promise<string>; ended: () => boolean }> {
+      fixture.answer = { status: 503, body: Buffer.alloc(0) };
+      let ended = false;
+      const path = require_();
+      path.then(
+        () => (ended = true),
+        () => (ended = true),
+      );
+      await until(() => open.length === 1, "the failure");
+      return { path, ended: () => ended };
+    }
+
+    test("after a failed download does not hold up a later action, which asks for itself", async () => {
+      leaveFailuresOpen(DOWNLOAD, undefined);
+      const first = await failedDownload();
+
+      const later = refused();
+      await until(() => dialogs().length === 2, "the later action's own dialog");
+
+      await later;
+      assert.strictEqual(first.ended(), false, "the unanswered action was ended");
+      open[0]();
+      await assert.rejects(first.path, CloudflaredNotFoundError);
+    });
+
+    test("about an unreadable copy does not hold up a later action, which looks for itself", async () => {
+      fixture.unreadable.add(fixture.store(CURRENT));
+      leaveFailuresOpen();
+      const first = refused();
+      await until(() => open.length === 1, "the warning");
+
+      const later = refused();
+      await until(() => open.length === 2, "the later action's own warning");
+
+      assert.deepStrictEqual(messages(), [
+        Messages.CLOUDFLARED_COPY_UNREADABLE("EACCES"),
+        Messages.CLOUDFLARED_COPY_UNREADABLE("EACCES"),
+      ]);
+      open.forEach((press) => press());
+      await Promise.all([first, later]);
+    });
+
+    test("about a withdrawn copy does not hold up a later action, which downloads", async () => {
+      fixture.store(WITHDRAWN);
+      leaveFailuresOpen();
+      const first = await failedDownload();
+      fixture.answer = { status: 200, body: program(CURRENT) };
+
+      const later = require_();
+      await until(() => window.progress.length === 2, "the later download");
+
+      assert.strictEqual(await later, stored());
+      open[0]();
+      await assert.rejects(first.path, CloudflaredNotFoundError);
+    });
+
+    test("closed late leaves the status bar with what a later action found", async () => {
+      leaveFailuresOpen(DOWNLOAD);
+      const first = await failedDownload();
+      const own = fixture.ownCloudflared("2024.1.0");
+      const later = require_();
+      await until(() => fixture.runs.includes(own), "the later lookup");
+      assert.strictEqual(await later, own);
+
+      open[0]();
+      await assert.rejects(first.path, CloudflaredNotFoundError);
+
+      assert.strictEqual(fixture.statusBar.tooltip, Messages.CLOUDFLARED_FOUND_OWN("2024.1.0", own));
+    });
+
+    test("and then answered with Try Again joins the download a later action started", async () => {
+      leaveFailuresOpen(DOWNLOAD, DOWNLOAD);
+      const first = await failedDownload();
+      fixture.answer = { status: 200, body: program(CURRENT), hold: true };
+      const later = require_();
+      await bytesArriving(1);
+
+      open[0](RETRY);
+      await settle();
+      assert.strictEqual(window.progress.length, 2, "a second download was started");
+      fixture.release();
+
+      assert.deepStrictEqual(await Promise.all([first.path, later]), [stored(), stored()]);
+      assert.strictEqual(fixture.urls.length, 2);
+    });
+
+    test("and then answered with Try Again joins the dialog a later action has open", async () => {
+      let press!: (button?: string) => void;
+      leaveFailuresOpen(DOWNLOAD, new Promise<string | undefined>((resolve) => (press = resolve)));
+      const first = await failedDownload();
+      const later = refused();
+      await until(() => dialogs().length === 2, "the later action's dialog");
+
+      open[0](RETRY);
+      await settle();
+      assert.strictEqual(window.progress.length, 1, "downloaded behind an open dialog");
+      press();
+
+      await Promise.all([later, assert.rejects(first.path, CloudflaredNotFoundError)]);
+    });
+
+    test("and then answered with Try Again is joined by an action that starts meanwhile", async () => {
+      leaveFailuresOpen(DOWNLOAD);
+      const first = await failedDownload();
+      fixture.answer = { status: 200, body: program(CURRENT), hold: true };
+      open[0](RETRY);
+      await bytesArriving(1);
+
+      const later = require_();
+      await settle();
+      fixture.release();
+
+      assert.deepStrictEqual(await Promise.all([first.path, later]), [stored(), stored()]);
+      assert.strictEqual(dialogs().length, 1);
+      assert.strictEqual(fixture.urls.length, 2);
+    });
+
+    test("and then answered with Try Again waits for a replacement, and fetches nothing twice", async () => {
+      fixture.unreadable.add(fixture.store(OLDER));
+      leaveFailuresOpen(DOWNLOAD);
+      const first = await failedDownload();
+      // The older copy can be read again: a later action uses it and replaces it meanwhile
+      fixture.unreadable.clear();
+      fixture.answer = { status: 200, body: program(CURRENT), hold: true };
+      assert.strictEqual(await require_(), fixture.storedFile(OLDER));
+      await bytesArriving(1);
+
+      open[0](RETRY);
+      await settle();
+      assert.strictEqual(window.progress.length, 2, "two downloads at once");
+      fixture.release();
+
+      assert.strictEqual(await first.path, stored());
+      assert.strictEqual(fixture.urls.length, 2);
+    });
+  });
+
   suite("what was found", () => {
     test("the check command names the user's own cloudflared", async () => {
       const own = fixture.ownCloudflared("2024.1.0");

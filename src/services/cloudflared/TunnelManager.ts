@@ -174,7 +174,8 @@ export class TunnelManager {
     this.registry =
       registry ??
       new TunnelProcessRegistry({ memento: context.globalState, logger });
-    this.quickTunnelUrlTimeoutMs = options.quickTunnelUrlTimeoutMs ?? 15000;
+    // Longer than cloudflared's own 15 second request limit, so that it gives up first and says why
+    this.quickTunnelUrlTimeoutMs = options.quickTunnelUrlTimeoutMs ?? 20000;
     this.registrySubscription = this.registry.onDidChange((event) =>
       this.onRegistryEvent(event),
     );

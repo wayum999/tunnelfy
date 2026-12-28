@@ -22,6 +22,7 @@ import {
   FakeChild,
   FakeKill,
   FakeSpawn,
+  tick,
 } from "./fakeProcess";
 
 // Helper function to wait between operations
@@ -486,6 +487,34 @@ suite("Quick Tunnels Test Suite", () => {
         await assertConnectionFailure(await printAndExit(failedRequest(cause)));
       });
     }
+
+    test("a request that hangs until cloudflared gives up shows the connection failure", async () => {
+      // cloudflared gives its request 15 seconds (httpTimeout in quick_tunnel.go), and counts
+      // from a little later than Tunnelfy does
+      const shipped = new TunnelManager(mockContext, mockLogger, mockApiService, mockProfileManager, registry);
+      const clock = sinon.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+      });
+      try {
+        const pending = shipped.createQuickTunnel(8080).then(
+          () => "announced",
+          (error: Error) => error.message,
+        );
+        for (let i = 0; i < 100 && shipped.listOwnedTunnels().length === 0; i++) {
+          await tick();
+        }
+        await tick();
+        clock.tick(16_000);
+        spawn.children[0].write(failedRequest("context deadline exceeded"), "stderr");
+        spawn.children[0].exit(1);
+
+        assert.strictEqual(await pending, "Failed to connect to Cloudflare");
+      } finally {
+        clock.restore();
+        shipped.dispose();
+      }
+      assert.deepStrictEqual(errors, [Messages.QUICK_TUNNEL_CONNECTION_ERROR]);
+    });
 
     test("a failed request that was rate limited keeps the rate limit message (TUNNEL-107)", async () => {
       const { outcome } = await printAndExit(failedRequest("429 Too Many Requests"));

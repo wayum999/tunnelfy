@@ -11,6 +11,8 @@ All notable changes to the "tunnelfy" extension will be documented in this file.
 - NEW: When a Tunnelfy update brings a newer tested version, the downloaded copy is replaced without asking, with a message.
 - UPDATED: A `cloudflared` placed by hand in the `bin` folder of Tunnelfy's storage is no longer used. Put it on your `PATH` instead.
 - UPDATED: The message about a missing `cloudflared` no longer has "Do not remind me". The `tunnelfy.checkCloudflared` setting still turns the early check off.
+- FIXED: Error messages now say why something failed, or what to try. Before, you saw only a headline such as "An error occurred". A reason that may hold a key or token is left out.
+- FIXED: When the connection to Cloudflare hangs, a quick tunnel now says that it could not connect, not just that an error occurred.
 
 ## [0.2.6] - 2026-12-28
 

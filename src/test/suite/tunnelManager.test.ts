@@ -287,6 +287,7 @@ suite("TunnelManager Test Suite", () => {
       assert.ok(!argv.includes("test-token"), `token found on argv: ${argv}`);
       assert.ok(!child.spawnargs.includes("--token"), "--token flag found on argv");
       assert.ok(child.spawnargs.includes("run"), "run subcommand missing");
+      assert.ok(child.spawnargs.includes("--no-autoupdate"), `--no-autoupdate missing from argv: ${argv}`);
 
       const configPath = path.join(
         mockContext.globalStoragePath,

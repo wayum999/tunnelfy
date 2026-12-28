@@ -295,6 +295,12 @@ suite("TunnelProcessRegistry Test Suite", () => {
       const elapsed = Date.now() - started;
       await registry.flush();
 
+      // Every tunnel is asked to stop before any stop has to escalate
+      assert.deepStrictEqual(
+        kill.calls.slice(0, 3).map((c) => c.signal),
+        ["SIGTERM", "SIGTERM", "SIGTERM"],
+        "a stop waited for another",
+      );
       assert.ok(elapsed < 600, `stopAll took ${elapsed} ms, expected one 300 ms deadline, not three`);
       assert.deepStrictEqual(results.map((r) => r.outcome), ["failed", "failed", "failed"]);
       assert.strictEqual(persisted().length, 3, "unconfirmed records must stay persisted");
@@ -738,9 +744,11 @@ suite("TunnelProcessRegistry Test Suite", () => {
     });
 
     test("(1) a process of the id adopted while a stop is in flight is stopped too", async () => {
-      // A clock that stands still: the stop's time cannot run out, however slow the machine
+      // A clock that moves 1 ms each time it is read: a slow machine cannot run the stop's
+      // time out, and a stop that polls a process that never dies still reaches its deadline
+      let time = START;
       registry.dispose();
-      registry = makeRegistry({ now: () => START });
+      registry = makeRegistry({ now: () => time++ });
       kill.ignore.add("SIGTERM"); // the spawned child holds the stop open until SIGKILL
       await registry.start(request("t1"));
       await registry.flush();
@@ -774,10 +782,11 @@ suite("TunnelProcessRegistry Test Suite", () => {
 
     test("(1) a process adopted mid-stop after the deadline is reported, never signalled", async () => {
       // The registry reads this clock, so the stop's time runs out when the test says so,
-      // not when a timer happens to fire (Node can fire one just before its delay is up)
+      // not when a timer happens to fire (Node can fire one just before its delay is up).
+      // It also moves 1 ms each time it is read, so a stop that polls still ends
       let time = START;
       registry.dispose();
-      registry = makeRegistry({ now: () => time });
+      registry = makeRegistry({ now: () => time++ });
       kill.ignore.add("SIGTERM");
       kill.ignore.add("SIGKILL"); // the spawned child outlives the whole budget
       await registry.start(request("t1"));

@@ -397,6 +397,7 @@ suite("Tunnel commands", () => {
     let audit: TokenAuditService;
     let commands: Record<string, (...args: unknown[]) => Promise<unknown>>;
     let logged: { error: sinon.SinonSpy; warn: sinon.SinonSpy };
+    let commandLines: LoggedLine[];
     let folder: string;
 
     setup(() => {
@@ -425,7 +426,8 @@ suite("Tunnel commands", () => {
       sandbox.stub(api, "getTunnelToken").resolves("made-up-token");
       services = new ServiceGenerator({} as any, api);
       audit = new TokenAuditService(new TestExtensionContext());
-      const { logger } = createRecordingLogger();
+      const { logger, lines } = createRecordingLogger();
+      commandLines = lines;
       registerTunnelCommands(context, {} as any, api, audit, profiles, {} as any, services, logger);
     });
 
@@ -481,6 +483,8 @@ suite("Tunnel commands", () => {
       assert.deepStrictEqual(errors(), []);
       sinon.assert.notCalled(logged.error);
       sinon.assert.notCalled(logged.warn);
+      // The commands write to the logger they were given, the services to the shared one
+      assert.deepStrictEqual(commandLines.filter(({ level }) => level === "error" || level === "warn"), []);
     }
 
     const noAnswers: Array<[string, FakeWindow["answer"]]> = [

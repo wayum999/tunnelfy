@@ -73,6 +73,7 @@ export class Messages {
   static readonly QUICK_TUNNEL_BOX_TITLE = "Which port or address should the tunnel serve?";
   static readonly QUICK_TUNNEL_BOX_PLACEHOLDER =
     "Type a port or an address (8080, http://127.0.0.1:3000), or pick one";
+  static readonly QUICK_TUNNEL_BOX_PICK = "Type a port or address, or pick one below";
   static readonly QUICK_TUNNEL_BOX_PORT = "Use this port";
   static readonly QUICK_TUNNEL_BOX_ADDRESS = "Use this address";
   static readonly QUICK_TUNNEL_STARTING = (

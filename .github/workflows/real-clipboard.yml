@@ -1,15 +1,28 @@
 name: Real clipboard
 
-# Tries the clearing of a copied token in a real VS Code window on Windows and macOS: copy, close
-# the window, read the clipboard from outside VS Code. A maintainer starts it on purpose by pushing
-# a branch under real-clipboard/; no ordinary push or pull request runs it. See
-# _DEV/DEVELOPMENT_README.md.
+# Tries the clearing of a copied token in a real VS Code window on Windows and macOS: copy, then
+# close, reload or quit, or kill VS Code and start it again, and read the clipboard from outside.
+# A pull request into development or main that changes the clipboard code, this check or this file
+# runs it by itself. A maintainer can also start it by pushing a branch under real-clipboard/.
+# See _DEV/DEVELOPMENT_README.md.
 on:
   push:
     branches: ["real-clipboard/**"]
+  pull_request:
+    branches: [development, main]
+    paths:
+      - "src/utils/systemClipboard.ts"
+      - "src/utils/clipboard.ts"
+      - "scripts/real-clipboard/**"
+      - ".github/workflows/real-clipboard.yml"
 
 permissions:
   contents: read
+
+# A newer push to the same pull request cancels the older run; a run started by a branch is left alone
+concurrency:
+  group: real-clipboard-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   real-clipboard:

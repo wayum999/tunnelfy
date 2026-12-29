@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 320">
+  <rect x="36" y="64" width="240" height="168" rx="8" fill="none" stroke="var(--vscode-foreground)" stroke-width="3"/>
+  <path d="M36 96 H276" fill="none" stroke="var(--vscode-foreground)" stroke-width="3"/>
+  <circle cx="54" cy="80" r="4" fill="var(--vscode-foreground)"/>
+  <circle cx="70" cy="80" r="4" fill="var(--vscode-foreground)"/>
+  <circle cx="86" cy="80" r="4" fill="var(--vscode-foreground)"/>
+  <path d="M106 80 H256" fill="none" stroke="var(--vscode-textLink-foreground)" stroke-width="3" stroke-linecap="round"/>
+  <path d="M60 130 H208 M60 162 H252 M60 194 H180" fill="none" stroke="var(--vscode-foreground)" stroke-width="3" stroke-linecap="round"/>
+
+  <rect x="328" y="40" width="108" height="212" rx="16" fill="none" stroke="var(--vscode-foreground)" stroke-width="3"/>
+  <path d="M366 58 H398" fill="none" stroke="var(--vscode-foreground)" stroke-width="3" stroke-linecap="round"/>
+  <rect x="346" y="110" width="72" height="72" fill="none" stroke="var(--vscode-textLink-foreground)" stroke-width="3"/>
+  <rect x="358" y="122" width="16" height="16" fill="var(--vscode-foreground)"/>
+  <rect x="390" y="122" width="16" height="16" fill="var(--vscode-foreground)"/>
+  <rect x="374" y="138" width="16" height="16" fill="var(--vscode-foreground)"/>
+  <rect x="358" y="154" width="16" height="16" fill="var(--vscode-foreground)"/>
+  <rect x="390" y="154" width="16" height="16" fill="var(--vscode-foreground)"/>
+
+  <text x="156" y="282" fill="var(--vscode-foreground)" font-family="var(--vscode-font-family)" font-size="22" text-anchor="middle">Browser</text>
+  <text x="382" y="282" fill="var(--vscode-foreground)" font-family="var(--vscode-font-family)" font-size="22" text-anchor="middle">Phone</text>
+</svg>

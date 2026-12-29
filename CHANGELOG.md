@@ -12,6 +12,7 @@ All notable changes to the "tunnelfy" extension will be documented in this file.
 - UPDATED: A quick tunnel's address is now copied to your clipboard when the tunnel is connected, replacing what was there. A tunnel token that Tunnelfy copied and has not cleared yet is not overwritten.
 - UPDATED: The message that a quick tunnel is running now comes when it is connected, not as soon as it has an address. After 30 seconds without a connection it says that the address may not work yet.
 - FIXED: A typed address such as `127.0.0.1:8080` now serves port 8080. Before, only the digits at the start of it were read. A host and port without `http://` get it added, and other text that is not a port or an address is now refused, for quick and permanent tunnels.
+- FIXED: Tunnelfy now starts and keeps writing to the Output panel when its log file or log folder cannot be created or opened.
 
 ## [0.3.0] - 2026-12-29
 

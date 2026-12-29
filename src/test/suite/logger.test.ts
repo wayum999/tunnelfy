@@ -104,6 +104,25 @@ suite("No secret in the Output panel or the log file", () => {
     assert.ok(panel.some((line) => line.endsWith("after the failure")));
   });
 
+  test("a log folder that cannot be created leaves the Output panel working", () => {
+    // An ordinary file where the extension's folder should be: no folder can be made inside it
+    const notAFolder = path.join(folder, "file");
+    fs.writeFileSync(notAFolder, "");
+    // In the extension host console.error cannot be assigned to, so stub() would not replace it
+    const consoleError = sandbox.fake();
+    sandbox.replaceGetter(console, "error", () => consoleError);
+    shared.instance = undefined;
+    const withoutFile = Logger.initialize({ extensionPath: notAFolder, subscriptions: [] } as unknown as vscode.ExtensionContext);
+
+    withoutFile.info(LogComponent.COMMAND, "an ordinary line");
+    withoutFile.error(LogComponent.COMMAND, "an error line");
+
+    assert.ok(panel.some((line) => line.endsWith("an ordinary line")));
+    assert.ok(panel.some((line) => line.endsWith("an error line")));
+    assert.strictEqual((withoutFile as unknown as { fileStream: fs.WriteStream | null }).fileStream, null);
+    sinon.assert.calledOnceWithMatch(consoleError, "Failed to create the log folder:");
+  });
+
   test("a second initialize closes the first log file", async () => {
     const first = (logger as unknown as { fileStream: fs.WriteStream }).fileStream;
     Logger.initialize({ extensionPath: folder, subscriptions: [] } as unknown as vscode.ExtensionContext);

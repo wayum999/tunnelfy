@@ -138,9 +138,14 @@ export class Logger {
     logger.logDir = path.join(context.extensionPath, "logs");
     logger.logFile = path.join(logger.logDir, "extension.log");
 
-    // Ensure log directory exists
-    if (!fs.existsSync(logger.logDir)) {
-      fs.mkdirSync(logger.logDir, { recursive: true });
+    // Ensure log directory exists. Without one there is no log file, and the Output panel goes on
+    try {
+      if (!fs.existsSync(logger.logDir)) {
+        fs.mkdirSync(logger.logDir, { recursive: true });
+      }
+    } catch (error) {
+      console.error("Failed to create the log folder:", error);
+      return logger;
     }
 
     // Initialize file stream

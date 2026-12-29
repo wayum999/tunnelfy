@@ -7,6 +7,29 @@ import { TokenAuditService } from "../services/tokenAuditService";
 /** How long a copied token stays on the clipboard before it is cleared. */
 export const CLIPBOARD_TIMEOUT_MS = 30000;
 
+/** The copied tokens that Tunnelfy has not cleared yet, one entry for each copy */
+const pendingTokens = new Set<{ readonly token: string }>();
+/** How many token copies have begun */
+let tokenCopies = 0;
+
+/**
+ * True when the clipboard holds a token that Tunnelfy copied and has not cleared yet, which
+ * nothing that is copied without being asked may replace. It reads again when a token was copied
+ * during the read, whose answer is then out of date.
+ */
+export async function isTokenOnClipboard(): Promise<boolean> {
+  for (;;) {
+    if (pendingTokens.size === 0) {
+      return false;
+    }
+    const copies = tokenCopies;
+    const clipboard = await vscode.env.clipboard.readText();
+    if (copies === tokenCopies) {
+      return Array.from(pendingTokens).some(({ token }) => token === clipboard);
+    }
+  }
+}
+
 /**
  * Copies a tunnel token to the clipboard after a security warning, and clears
  * it again after CLIPBOARD_TIMEOUT_MS if the clipboard still holds it.
@@ -29,6 +52,10 @@ export async function copyTokenToClipboard(
       throw new UserCancelledError(Messages.TOKEN_COPY_CANCELLED);
     }
 
+    // Noted first, so that the token is never on the clipboard without being known here
+    const pending = { token };
+    pendingTokens.add(pending);
+    tokenCopies += 1;
     await vscode.env.clipboard.writeText(token);
     await auditService.recordEvent({
       action: "copy",
@@ -42,6 +69,7 @@ export async function copyTokenToClipboard(
         await vscode.env.clipboard.writeText("");
         logger.debug(LogComponent.TOKEN, "Cleared token from clipboard");
       }
+      pendingTokens.delete(pending);
     }, CLIPBOARD_TIMEOUT_MS);
 
     return new vscode.Disposable(() => {

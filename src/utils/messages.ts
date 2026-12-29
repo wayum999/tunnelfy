@@ -89,8 +89,20 @@ export class Messages {
     }
     return `Quick tunnel${name ? ` "${name}"` : ""} created successfully for ${portOrUrl}`;
   };
+  /** How the messages about a tunnel that has started name it */
+  private static readonly QUICK_TUNNEL_SUBJECT = (name?: string) => `Quick tunnel${name ? ` "${name}"` : ""}`;
+  // The ready message: one of these two, then one of the three about the clipboard
   static readonly QUICK_TUNNEL_RUNNING = (url: string, name?: string) =>
-    `Quick tunnel${name ? ` "${name}"` : ""} is running at ${url}`;
+    `${Messages.QUICK_TUNNEL_SUBJECT(name)} is running at ${url}.`;
+  static readonly QUICK_TUNNEL_NOT_CONNECTED = (url: string, name?: string) =>
+    `${Messages.QUICK_TUNNEL_SUBJECT(name)} has the address ${url}, ` +
+    "but it is not connected to Cloudflare yet, so the address may not work.";
+  static readonly QUICK_TUNNEL_ADDRESS_COPIED = "The address is on your clipboard.";
+  static readonly QUICK_TUNNEL_COPY_FAILED = "The address could not be copied to your clipboard.";
+  static readonly QUICK_TUNNEL_TOKEN_KEPT =
+    "The address was not copied, because your clipboard holds a tunnel token. Click the tunnel's row to copy it.";
+  static readonly QUICK_TUNNEL_ENDED_EARLY = (name?: string) =>
+    `${Messages.QUICK_TUNNEL_SUBJECT(name)} stopped before it connected to Cloudflare. Its address does not work.`;
   static readonly QUICK_TUNNEL_STOPPED = (
     name?: string,
     port?: string | number,

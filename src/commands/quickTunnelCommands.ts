@@ -10,6 +10,7 @@ import { CloudflaredNotFoundError, ExplainedStartError, StopResult } from "../se
 import { rememberUrlPassword } from "../utils/secrets";
 import { findListeningPorts } from "../services/listeningPorts";
 import { pickAddress } from "./portPicker";
+import { announceQuickTunnel } from "./quickTunnelShare";
 
 /**
  * Tells the user what a quick-tunnel stop actually did; the "stopped" message
@@ -94,7 +95,13 @@ export function registerQuickTunnelCommands(
             typeof target === "number" ? "on port" : "with URL"
           } ${target}`,
         );
-        await quickTunnelProvider.addQuickTunnel(target, tunnelName);
+        const result = await quickTunnelProvider.addQuickTunnel(target, tunnelName);
+        if (result) {
+          // Not awaited: the wait for the connection must not hold up another start
+          void announceQuickTunnel(quickTunnelProvider.tunnelManager, result).catch((error: unknown) =>
+            logger.error(LogComponent.COMMAND, "Failed to announce the quick tunnel", error),
+          );
+        }
       } catch (error: unknown) {
         // The user has declined, or has already been told why there is no cloudflared
         if (error instanceof CloudflaredNotFoundError) {

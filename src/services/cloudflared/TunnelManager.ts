@@ -231,6 +231,9 @@ export class TunnelManager {
   private readonly quickTunnelConnectTimeoutMs: number;
   /** The quick tunnels whose connection is still awaited, by tunnel id */
   private readonly connectionWaits = new Map<string, ConnectionWait>();
+  /** The quick tunnels Tunnelfy was asked to stop, whose end is therefore not their own */
+  private readonly stopRequested = new Set<string>();
+  private disposed = false;
   /** Quick tunnels announced as running in this session: tunnel id -> URL and name */
   private readonly announcedQuickTunnels = new Map<string, { tunnelUrl: string; name?: string }>();
   /** Last millisecond used in a quick tunnel id, so two attempts never share an id */
@@ -275,6 +278,7 @@ export class TunnelManager {
 
   /** Drops the registry listener and the tunnel event emitter; running tunnels are untouched */
   dispose(): void {
+    this.disposed = true;
     this.endConnectionWaits("stopped");
     this.registrySubscription.dispose();
     this._onTunnelEvent.dispose();
@@ -547,6 +551,7 @@ export class TunnelManager {
    * Called during extension deactivation
    */
   async stopAllOwned(timeoutMs: number = DEFAULT_STOP_TIMEOUT_MS): Promise<StopResult[]> {
+    this.registry.list("quick").forEach((record) => this.stopRequested.add(record.tunnelId));
     this.endConnectionWaits("stopped");
     return this.registry.stopAll(timeoutMs);
   }
@@ -920,12 +925,6 @@ export class TunnelManager {
         message: `Quick tunnel${name ? ` "${name}"` : ""} started for ${targetUrl}`,
       });
       connection.limit(this.quickTunnelConnectTimeoutMs);
-      // Shown once the address can work, without holding up the caller
-      void connection.ended.then((how) => {
-        if (how === "connected" || how === "timeout") {
-          Messages.showInfo(Messages.QUICK_TUNNEL_RUNNING(tunnelUrl, name));
-        }
-      });
 
       return {
         tunnelId: quickTunnelId,
@@ -967,8 +966,20 @@ export class TunnelManager {
       return { tunnelId, outcome: "not-owned" };
     }
     // Before the process goes, so that its exit is not taken for one of its own
+    this.stopRequested.add(tunnelId);
     this.connectionWaits.get(tunnelId)?.end("stopped");
     return this.registry.stop(tunnelId);
+  }
+
+  /**
+   * What has become of a quick tunnel whose address was given out: "stopped" once Tunnelfy was
+   * asked to stop it, "exited" when it ended by itself
+   */
+  quickTunnelState(tunnelId: string): "running" | "stopped" | "exited" {
+    if (this.disposed || this.stopRequested.has(tunnelId)) {
+      return "stopped";
+    }
+    return this.registry.isOwned(tunnelId) ? "running" : "exited";
   }
 
   /**

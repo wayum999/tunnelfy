@@ -362,7 +362,9 @@ suite("Quick Tunnels Test Suite", () => {
       assert.deepStrictEqual(events.map((e) => e.type), ["start"]);
       child.write(CONNECTED, "stderr");
       await connected;
-      assert.ok(infos.includes(Messages.QUICK_TUNNEL_RUNNING(URL_A)));
+      await tick();
+      // Saying so is the caller's part, which knows about the clipboard
+      assert.deepStrictEqual(infos.filter((m) => m.includes(URL_A)), []);
       const listed = await manager.getQuickTunnels();
       assert.deepStrictEqual(listed.map((t) => [t.tunnelId, t.port, t.tunnelUrl]), [[tunnelId, 8080, URL_A]]);
     });
@@ -575,27 +577,27 @@ suite("Quick Tunnels Test Suite", () => {
     });
 
     suite("the wait for the connection (TUNNEL-101)", () => {
-      /** How the wait has ended so far, and how often the tunnel has been said to run */
-      function watch(connected: Promise<QuickTunnelConnection>): () => Promise<[string, number]> {
+      /** How the wait has ended so far */
+      function watch(connected: Promise<QuickTunnelConnection>): () => Promise<string> {
         let ended = "waiting";
         void connected.then((how) => {
           ended = how;
         });
         return async () => {
           await tick();
-          return [ended, infos.filter((m) => m === Messages.QUICK_TUNNEL_RUNNING(URL_A)).length];
+          return ended;
         };
       }
 
-      test("the caller has the address at once, and the message comes with the connection", async () => {
+      test("the caller has the address at once, and the wait ends with the connection", async () => {
         const { child, connected, tunnelId } = await startHealthy(8080);
         const state = watch(connected);
 
-        assert.deepStrictEqual(await state(), ["waiting", 0]);
+        assert.strictEqual(await state(), "waiting");
         assert.deepStrictEqual((await manager.getQuickTunnels()).map((t) => t.tunnelId), [tunnelId]);
         child.write(CONNECTED, "stderr");
 
-        assert.deepStrictEqual(await state(), ["connected", 1]);
+        assert.strictEqual(await state(), "connected");
       });
 
       test("the line counts when it arrived before the address was read", async () => {
@@ -606,7 +608,7 @@ suite("Quick Tunnels Test Suite", () => {
 
         const result = await pending;
 
-        assert.deepStrictEqual(await watch(result!.connected)(), ["connected", 1]);
+        assert.strictEqual(await watch(result!.connected)(), "connected");
       });
 
       test("the line counts when it arrives in two pieces, cut anywhere", async () => {
@@ -623,7 +625,7 @@ suite("Quick Tunnels Test Suite", () => {
         }
 
         for (const state of states) {
-          assert.strictEqual((await state())[0], "connected");
+          assert.strictEqual(await state(), "connected");
         }
       });
 
@@ -635,10 +637,10 @@ suite("Quick Tunnels Test Suite", () => {
         child.write(UNREGISTERED.slice(0, UNREGISTERED.indexOf("registered")), "stderr");
         child.write(UNREGISTERED.slice(UNREGISTERED.indexOf("registered")), "stderr");
 
-        assert.deepStrictEqual(await state(), ["waiting", 0]);
+        assert.strictEqual(await state(), "waiting");
       });
 
-      test("the wait ends after 30 seconds, and a later connection brings no second message", async () => {
+      test("the wait ends after 30 seconds, and a later connection does not change that", async () => {
         const shipped = new TunnelManager(mockContext, mockLogger, mockApiService, mockProfileManager, registry);
         const clock = sinon.useFakeTimers({
           toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
@@ -654,11 +656,11 @@ suite("Quick Tunnels Test Suite", () => {
           const state = watch((await pending)!.connected);
 
           clock.tick(29_999);
-          assert.deepStrictEqual(await state(), ["waiting", 0]);
+          assert.strictEqual(await state(), "waiting");
           clock.tick(1);
-          assert.deepStrictEqual(await state(), ["timeout", 1]);
+          assert.strictEqual(await state(), "timeout");
           child.write(CONNECTED, "stderr");
-          assert.deepStrictEqual(await state(), ["timeout", 1]);
+          assert.strictEqual(await state(), "timeout");
         } finally {
           clock.restore();
           await shipped.stopAllOwned(500);
@@ -670,31 +672,47 @@ suite("Quick Tunnels Test Suite", () => {
         ["by the user", (tunnelId: string) => manager.stopQuickTunnel(tunnelId)],
         ["with every other tunnel", () => manager.stopAllOwned(500)],
       ] as const) {
-        test(`a tunnel stopped ${how} while waiting ends the wait as stopped, without a message`, async () => {
+        test(`a tunnel stopped ${how} while waiting ends the wait as stopped`, async () => {
           const { child, connected, tunnelId } = await startHealthy(8080);
           const state = watch(connected);
 
           await stop(tunnelId);
           child.write(CONNECTED, "stderr");
 
-          assert.deepStrictEqual(await state(), ["stopped", 0]);
+          assert.strictEqual(await state(), "stopped");
+          assert.strictEqual(manager.quickTunnelState(tunnelId), "stopped");
+        });
+
+        test(`a tunnel stopped ${how} after it connected counts as stopped, not as exited`, async () => {
+          const { child, connected, tunnelId } = await startHealthy(8080);
+          child.write(CONNECTED, "stderr");
+          await connected;
+          assert.strictEqual(manager.quickTunnelState(tunnelId), "running");
+
+          const stopping = stop(tunnelId);
+
+          // Already while the process is being ended
+          assert.strictEqual(manager.quickTunnelState(tunnelId), "stopped");
+          await stopping;
+          assert.strictEqual(manager.quickTunnelState(tunnelId), "stopped");
         });
       }
 
-      test("a tunnel whose cloudflared exits while waiting ends the wait as exited, without a message", async () => {
-        const { child, connected } = await startHealthy(8080);
+      test("a tunnel whose cloudflared exits while waiting ends the wait as exited", async () => {
+        const { child, connected, tunnelId } = await startHealthy(8080);
         const state = watch(connected);
 
         child.exit(0);
         child.write(CONNECTED, "stderr");
 
-        assert.deepStrictEqual(await state(), ["exited", 0]);
+        assert.strictEqual(await state(), "exited");
+        assert.strictEqual(manager.quickTunnelState(tunnelId), "exited");
       });
 
       test("disposing the manager ends the wait as stopped and clears its timer", async () => {
         const setTimeoutSpy = sinon.spy(global, "setTimeout");
         const clearTimeoutSpy = sinon.spy(global, "clearTimeout");
-        const { child, connected } = await startHealthy(8080);
+        const { child, connected, tunnelId } = await startHealthy(8080);
         const state = watch(connected);
         const limits = setTimeoutSpy.getCalls().filter((call) => call.args[1] === 30000);
         assert.strictEqual(limits.length, 1, "the wait was not limited exactly once");
@@ -702,7 +720,8 @@ suite("Quick Tunnels Test Suite", () => {
         manager.dispose();
         child.write(CONNECTED, "stderr");
 
-        assert.deepStrictEqual(await state(), ["stopped", 0]);
+        assert.strictEqual(await state(), "stopped");
+        assert.strictEqual(manager.quickTunnelState(tunnelId), "stopped");
         assert.ok(clearTimeoutSpy.getCalls().some((call) => call.args[0] === limits[0].returnValue));
       });
 

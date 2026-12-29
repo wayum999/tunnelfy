@@ -4,6 +4,8 @@ All notable changes to the "tunnelfy" extension will be documented in this file.
 
 ## [Unreleased]
 
+- NEW: A walkthrough, "Get started with Tunnelfy", goes from a quick tunnel, which needs no Cloudflare account, to a profile, a permanent tunnel and service files. Open it with the "Get started" link in the empty Profiles or Quick Tunnels view, or with "Welcome: Open Walkthrough" in the Command Palette.
+- UPDATED: Three messages now say what to do next: no quick tunnel to open or show as a QR code, no active profile, and no tunnel to generate a service for.
 - NEW: When you create a quick tunnel, Tunnelfy suggests the ports that local servers listen on. You can still type any port or address.
 - NEW: Open a quick tunnel in your browser, or show it as a QR code for your phone, from the message, the tunnel's row or the Command Palette.
 - UPDATED: A quick tunnel's address is now copied to your clipboard when the tunnel is connected, replacing what was there. A tunnel token that Tunnelfy copied and has not cleared yet is not overwritten.

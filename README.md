@@ -78,6 +78,8 @@ Tunnelfy is an independent open-source project. It is not made by, affiliated wi
 
 ## Getting Started
 
+Tunnelfy has a walkthrough, **Get started with Tunnelfy**, that goes from a quick tunnel, which needs no Cloudflare account, to a profile, a permanent tunnel and service files. Open it with the **Get started** link in the Profiles or Quick Tunnels view while that view is empty, or run **Welcome: Open Walkthrough** from the Command Palette and choose it.
+
 ### 1. Install the Extension
 
 1. Open VS Code

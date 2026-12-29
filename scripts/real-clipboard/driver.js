@@ -30,7 +30,8 @@ const madeUpToken = (name) =>
 const describe = (held, token) => (held === "" ? "empty" : held === token ? "the token" : "other text");
 
 function run(file, args, input = "") {
-  return childProcess.execFileSync(file, args, { input, encoding: "utf8", timeout: 60000, windowsHide: true });
+  const options = { input, encoding: "utf8", timeout: 60000, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] };
+  return childProcess.execFileSync(file, args, options);
 }
 
 const powershell = (script, input) =>
@@ -40,7 +41,9 @@ const powershell = (script, input) =>
 const clipboard = WINDOWS
   ? {
       read: () => powershell("$held = Get-Clipboard -Raw; if ($held) { [Console]::Out.Write($held) }"),
-      write: (text) => powershell("Set-Clipboard -Value ([Console]::In.ReadToEnd())", text),
+      // Set-Clipboard refuses an empty text, and takes $null to empty the clipboard
+      write: (text) =>
+        powershell(text ? "Set-Clipboard -Value ([Console]::In.ReadToEnd())" : "Set-Clipboard -Value $null", text),
     }
   : {
       read: () => run("/usr/bin/pbpaste", []),

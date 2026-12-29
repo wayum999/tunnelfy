@@ -1,6 +1,13 @@
 import * as vscode from "vscode";
-import { TunnelManager, TunnelEvent, StopResult, logStartFailure } from "../services/cloudflared";
+import {
+  TunnelManager,
+  TunnelEvent,
+  StopResult,
+  QuickTunnelResult,
+  logStartFailure,
+} from "../services/cloudflared";
 import { Logger, LogComponent } from "../utils/logger";
+import { rememberUrlPassword, withoutUrlPassword } from "../utils/secrets";
 
 /**
  * Represents a quick tunnel item in the tree view
@@ -24,7 +31,11 @@ export class QuickTunnelTreeItem extends vscode.TreeItem {
     this.tooltip = new vscode.MarkdownString();
     this.tooltip.appendMarkdown(`**${label}**\n\n`);
     if (url) {
-      this.tooltip.appendMarkdown(`**Local URL**: [${url}](${url})\n\n`);
+      // Told of the address, the rule also removes a password with a space in it, as of a tunnel
+      // adopted from an earlier window
+      rememberUrlPassword(url);
+      const local = withoutUrlPassword(url);
+      this.tooltip.appendMarkdown(`**Local URL**: [${local}](${local})\n\n`);
     }
     if (tunnelUrl) {
       this.tooltip.appendMarkdown(
@@ -192,11 +203,13 @@ export class QuickTunnelTreeDataProvider
    * Creates a new quick tunnel
    * @param portOrUrl Port number or full URL to tunnel (e.g., "http://localhost:8080")
    * @param name Optional name for the tunnel
+   * @returns what the manager made of it, for whoever announces the tunnel
    */
-  async addQuickTunnel(portOrUrl: number | string, name?: string): Promise<void> {
+  async addQuickTunnel(portOrUrl: number | string, name?: string): Promise<QuickTunnelResult | null> {
     try {
-      await this.tunnelManager.createQuickTunnel(portOrUrl, name);
+      const result = await this.tunnelManager.createQuickTunnel(portOrUrl, name);
       this.refresh();
+      return result;
     } catch (error) {
       logStartFailure(this.logger, LogComponent.EXTENSION, `Failed to add quick tunnel: ${error}`, error);
       throw error;

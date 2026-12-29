@@ -8,7 +8,8 @@ import { Logger, LogComponent } from "../utils/logger";
 import { checkAndPromptCloudflared } from '../utils/cloudflaredUtils';
 import { CloudflaredNotFoundError, ExplainedStartError, StopResult } from "../services/cloudflared";
 import { rememberUrlPassword } from "../utils/secrets";
-import { readLocalAddress } from "../services/localAddress";
+import { findListeningPorts } from "../services/listeningPorts";
+import { pickAddress } from "./portPicker";
 
 /**
  * Tells the user what a quick-tunnel stop actually did; the "stopped" message
@@ -68,22 +69,15 @@ export function registerQuickTunnelCommands(
           return;
         }
 
-        // Get port number
-        const portInput = await vscode.window.showInputBox({
-          prompt: Messages.ADDRESS_INPUT_PROMPT,
-          placeHolder: "http://localhost:8080",
-          ignoreFocusOut: true,
-          validateInput: (value) =>
-            readLocalAddress(value) === undefined ? Messages.ADDRESS_INPUT_VALIDATION_ERROR : null,
-        });
+        // The port or address: a box that opens at once and lists what the search finds
+        const target = await pickAddress(
+          findListeningPorts({
+            tunnelPids: quickTunnelProvider.tunnelManager.listOwnedTunnels().map((tunnel) => tunnel.pid),
+            log: (reason) => logger.warn(LogComponent.COMMAND, reason),
+          }),
+        );
 
-        // If user cancelled the port input, exit immediately
-        if (portInput === undefined) {
-          return;
-        }
-
-        // A port number or an address with a scheme; a failed start is handled below
-        const target = readLocalAddress(portInput);
+        // If user closed the box, exit immediately; a failed start is handled below
         if (target === undefined) {
           return;
         }

@@ -10,12 +10,14 @@ import { TunnelManager } from "../../services/cloudflared";
 import { TunnelLogger } from "../../services/cloudflared/TunnelLogger";
 import { TunnelProcessRegistry } from "../../services/cloudflared/TunnelProcessRegistry";
 import * as cloudflaredUtils from "../../utils/cloudflaredUtils";
+import * as listeningPorts from "../../services/listeningPorts";
 import { Logger, LogComponent } from "../../utils/logger";
 import { Messages } from "../../utils/messages";
 import { hasAtWithoutScheme, rememberUrlPassword } from "../../utils/secrets";
 import { TunnelTreeItem } from "../../views/tunnelTreeView";
 import { createFakeKill, createFakeSpawn, createRecordingLogger, FakeChild, FakeSpawn, wait } from "./fakeProcess";
 import { TestMemento } from "./testUtils";
+import { fakeQuickPicks, FakeQuickPick, typeInAddressBox } from "./fakeQuickPick";
 
 // TUNNEL-114. All passwords are made up, and each test has its own: what one test tells the shared
 // rule to remove must not be what makes another one pass.
@@ -404,13 +406,11 @@ suite("A target address's password on screen and in extension.log (TUNNEL-114)",
       return { dispose: () => undefined };
     }) as never);
     sandbox.stub(cloudflaredUtils, "checkAndPromptCloudflared").resolves(true);
-    sandbox
-      .stub(vscode.window, "showInputBox")
-      .onFirstCall().resolves("")
-      .onSecondCall().resolves("http://user:12 made up@localhost:8080");
+    sandbox.stub(vscode.window, "showInputBox").resolves("");
+    typeInAddressBox(sandbox, () => "http://user:12 made up@localhost:8080");
     registerQuickTunnelCommands(
       { subscriptions: [] } as unknown as vscode.ExtensionContext,
-      { addQuickTunnel: async () => undefined } as any,
+      { addQuickTunnel: async () => undefined, tunnelManager: { listOwnedTunnels: () => [] } } as any,
     );
 
     await commands["tunnelfy.createQuickTunnel"]();
@@ -509,6 +509,9 @@ suite("Addresses the two address boxes refuse (TUNNEL-114)", () => {
   let sandbox: sinon.SinonSandbox;
   let commands: Record<string, (...args: unknown[]) => Promise<unknown>>;
   let validate: ((value: string) => unknown) | undefined;
+  /** The quick tunnel command's box, and the command that waits for it */
+  let boxes: FakeQuickPick[];
+  let waiting: Promise<unknown> | undefined;
 
   setup(() => {
     sandbox = sinon.createSandbox();
@@ -519,7 +522,10 @@ suite("Addresses the two address boxes refuse (TUNNEL-114)", () => {
       return { dispose: () => undefined };
     }) as never);
     sandbox.stub(cloudflaredUtils, "checkAndPromptCloudflared").resolves(true);
-    // Keeps the check of the box that asks for the address, and leaves the box as Escape does
+    sandbox.stub(listeningPorts, "findListeningPorts").resolves([]);
+    boxes = fakeQuickPicks(sandbox);
+    waiting = undefined;
+    // Keeps the check of the named tunnel's address box, and leaves the box as Escape does
     sandbox.stub(vscode.window, "showInputBox").callsFake((async (options: vscode.InputBoxOptions) => {
       if (options.prompt !== Messages.ADDRESS_INPUT_PROMPT) {
         return "";
@@ -529,14 +535,38 @@ suite("Addresses the two address boxes refuse (TUNNEL-114)", () => {
     }) as never);
   });
 
-  teardown(() => sandbox.restore());
+  teardown(async () => {
+    boxes.forEach((box) => box.hide());
+    await waiting;
+    sandbox.restore();
+  });
 
   const context = () => ({ subscriptions: [] }) as unknown as vscode.ExtensionContext;
 
-  const boxes: ReadonlyArray<readonly [string, () => Promise<unknown>]> = [
+  /** What a box says about a typed value: the refusal, or nothing */
+  type Check = (value: string) => unknown;
+
+  const addressBoxes: ReadonlyArray<readonly [string, () => Promise<Check>]> = [
     ["quick tunnel", async () => {
-      registerQuickTunnelCommands(context(), {} as any);
-      await commands["tunnelfy.createQuickTunnel"]();
+      registerQuickTunnelCommands(context(), { tunnelManager: { listOwnedTunnels: () => [] } } as any);
+      // The command goes on only once its box is left
+      waiting = commands["tunnelfy.createQuickTunnel"]();
+      for (let i = 0; i < 100 && !boxes[0]?.shown; i++) {
+        await wait(5);
+      }
+      const box = boxes[0];
+      assert.ok(box?.shown, "no address was asked for");
+      return (value) => {
+        box.type(value);
+        const [first] = box.items;
+        if ([Messages.QUICK_TUNNEL_BOX_PORT, Messages.QUICK_TUNNEL_BOX_ADDRESS].includes(first.description)) {
+          return null;
+        }
+        // Enter does nothing with a refused value
+        box.enter();
+        assert.ok(!box.disposed, `Enter took "${value}"`);
+        return first.label;
+      };
     }],
     ["named tunnel", async () => {
       const api = { listTunnels: async () => [{ connections: [] }] } as any;
@@ -544,26 +574,21 @@ suite("Addresses the two address boxes refuse (TUNNEL-114)", () => {
         context(), {} as any, api, {} as any, {} as any, {} as any, {} as any, createRecordingLogger().logger,
       );
       await commands["tunnelfy.startTunnel"](new TunnelTreeItem("web", TUNNEL_ID, "stopped", "local", false));
+      assert.ok(validate, "no address was asked for");
+      return validate;
     }],
   ];
 
-  /** Asks for the address as the command does, and hands back the check of its box */
-  async function boxCheck(open: () => Promise<unknown>): Promise<(value: string) => unknown> {
-    await open();
-    assert.ok(validate, "no address was asked for");
-    return validate;
-  }
-
-  for (const [kind, open] of boxes) {
+  for (const [kind, boxCheck] of addressBoxes) {
     test(`a slash in the password is refused by the box for a ${kind}, a space is not`, async () => {
-      const check = await boxCheck(open);
+      const check = await boxCheck();
 
       assert.strictEqual(check("http://user:made/up@localhost:8080"), Messages.ADDRESS_INPUT_VALIDATION_ERROR);
       assert.strictEqual(check("http://user:made up@localhost:8080"), null);
     });
 
     test(`an @ without a scheme and // before it is refused by the box for a ${kind}`, async () => {
-      const check = await boxCheck(open);
+      const check = await boxCheck();
 
       for (const address of REFUSED_WITH_AN_AT) {
         assert.strictEqual(check(address), Messages.ADDRESS_INPUT_VALIDATION_ERROR, `"${address}"`);
@@ -573,7 +598,7 @@ suite("Addresses the two address boxes refuse (TUNNEL-114)", () => {
     });
 
     test(`an @ after a scheme and //, or an address without one, is accepted by the box for a ${kind}`, async () => {
-      const check = await boxCheck(open);
+      const check = await boxCheck();
 
       for (const address of STILL_ACCEPTED) {
         assert.strictEqual(check(address), null, `"${address}"`);

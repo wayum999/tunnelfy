@@ -21,6 +21,7 @@ import { registerQuickTunnelCommands } from "../../commands/quickTunnelCommands"
 import { QuickTunnelTreeDataProvider } from "../../views/quickTunnelTreeView";
 import { TunnelManager } from "../../services/cloudflared";
 import { CloudflareApiService } from "../../services/cloudflareApi";
+import { FakeQuickPick, typeInAddressBox } from "./fakeQuickPick";
 import { ServiceGenerator } from "../../services/serviceGenerator";
 import { TokenAuditService } from "../../services/tokenAuditService";
 import { TunnelProcessRegistry } from "../../services/cloudflared/TunnelProcessRegistry";
@@ -183,6 +184,7 @@ suite("Tunnel commands", () => {
         return options?.placeHolder === "myapp" ? "app" : "";
       });
       sandbox.stub(vscode.window, "showQuickPick").callsFake((async (items: any[]) => items[0]) as never);
+      typeInAddressBox(sandbox, () => address);
 
       const context = {
         subscriptions: [],
@@ -581,9 +583,9 @@ suite("Tunnel commands", () => {
         return { dispose: () => undefined };
       }) as never);
       sandbox.stub(vscode.window, "createTreeView").returns({ dispose: () => undefined } as never);
-      sandbox
-        .stub(vscode.window, "showInputBox")
-        .callsFake(async (options) => (options?.prompt === Messages.ADDRESS_INPUT_PROMPT ? address : ""));
+      // The name is left empty, and the address is typed into its box
+      sandbox.stub(vscode.window, "showInputBox").resolves("");
+      typeInAddressBox(sandbox, () => address);
       const context = { subscriptions: [], globalStoragePath: __dirname } as unknown as vscode.ExtensionContext;
       // A stand-in path: spawn is faked, so nothing is run
       manager = new TunnelManager(context, logger, {} as any, {} as any, registry, {
@@ -767,6 +769,8 @@ suite("Tunnel commands", () => {
     let check: ((value: string) => unknown) | undefined;
     /** What the named start asked Cloudflare for */
     let asked: string[];
+    /** The boxes of the quick tunnel command */
+    let boxes: FakeQuickPick[];
 
     setup(() => {
       sandbox = sinon.createSandbox();
@@ -799,6 +803,7 @@ suite("Tunnel commands", () => {
         return options?.placeHolder === "myapp" ? "app" : "";
       });
       sandbox.stub(vscode.window, "showQuickPick").callsFake((async (items: any[]) => items[0]) as never);
+      boxes = typeInAddressBox(sandbox, () => typed);
 
       const context = {
         subscriptions: [],
@@ -882,7 +887,7 @@ suite("Tunnel commands", () => {
         spawn.children[0].write("INF |  https://alpha-bravo.trycloudflare.com  |\n", "stderr");
         await pending;
 
-        assert.strictEqual(check!(text), null);
+        assert.strictEqual(boxes[0].items[0].label, text.trim());
         assert.deepStrictEqual(spawn.children[0].args, ["tunnel", "--no-autoupdate", "--url", address]);
         const listed = await manager.getQuickTunnels();
         assert.deepStrictEqual(listed.map((tunnel) => [tunnel.url, tunnel.port]), [[address, port]]);
@@ -913,6 +918,10 @@ suite("Tunnel commands", () => {
       "localhost:5173/@vite/client",
     ];
 
+    /** What the box of the command last run says about its text; nothing when it is empty */
+    const saidOfTypedText = (command: string) =>
+      command === "tunnelfy.startTunnel" ? check!(typed) : boxes[boxes.length - 1].items[0]?.label;
+
     for (const command of ["tunnelfy.createQuickTunnel", "tunnelfy.startTunnel"]) {
       test(`${command} makes nothing for a refused value`, async () => {
         for (const text of refused) {
@@ -920,7 +929,12 @@ suite("Tunnel commands", () => {
 
           await commands[command]();
 
-          assert.strictEqual(check!(text), Messages.ADDRESS_INPUT_VALIDATION_ERROR, `"${text}"`);
+          const emptyBox = command === "tunnelfy.createQuickTunnel" && text === "";
+          assert.strictEqual(
+            saidOfTypedText(command),
+            emptyBox ? undefined : Messages.ADDRESS_INPUT_VALIDATION_ERROR,
+            `"${text}"`,
+          );
           assert.deepStrictEqual(asked, [], `"${text}": Cloudflare was asked for something`);
           assert.deepStrictEqual(savedServices(), [], `"${text}": a configuration was written`);
           assert.strictEqual(spawn.children.length, 0, `"${text}": cloudflared was started`);

@@ -17,6 +17,7 @@ import { Messages } from "../../utils/messages";
 import { checkAndPromptCloudflared } from "../../utils/cloudflaredUtils";
 import { CloudflaredService } from "../../services/cloudflared/CloudflaredService";
 import bundledList from "../../services/cloudflared/cloudflaredReleases.json";
+import { typeInAddressBox } from "./fakeQuickPick";
 import { CloudflaredFixture, stubCheckCloudflaredSetting } from "./cloudflaredFixture";
 import { TunnelProcessRegistry } from "../../services/cloudflared/TunnelProcessRegistry";
 import { CloudflareApiService } from "../../services/cloudflareApi";
@@ -469,9 +470,8 @@ suite("Activation hygiene (TUNNEL-85, TUNNEL-86)", () => {
     /** Runs the quick tunnel command as activation registered it, with the early check off */
     const quickStart = async () => {
       stubCheckCloudflaredSetting(sandbox, false);
-      const showInputBox = sandbox.stub(vscode.window, "showInputBox");
-      showInputBox.onFirstCall().resolves("web");
-      showInputBox.onSecondCall().resolves("8080");
+      sandbox.stub(vscode.window, "showInputBox").resolves("web");
+      typeInAddressBox(sandbox, () => "8080");
       const handler = commandHandlers.get("tunnelfy.createQuickTunnel");
       assert.ok(handler, "tunnelfy.createQuickTunnel was not registered");
       await handler();

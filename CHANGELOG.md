@@ -6,7 +6,7 @@ All notable changes to the "tunnelfy" extension will be documented in this file.
 
 - FIXED: The "Tunnel started" message and the Stop Tunnel list now show `[redacted]` in place of the user name and password of a local address.
 - FIXED: The password of a local address is no longer saved in the tunnel's config file or in VS Code's storage. What earlier versions saved there is removed when Tunnelfy starts. The tunnel is still given the address as you typed it.
-- FIXED: The address boxes now refuse more addresses whose password cannot be recognised, such as one with `/`, `?`, `#` or `\` in the password. Write these percent-encoded (`%2F`, `%3F`, `%23`, `%5C`). An `@` after the host and port is now accepted only directly after a `/`, as in `/@vite/client`.
+- FIXED: The address boxes now refuse more addresses whose password cannot be recognised, such as one with `/`, `?`, `#` or `\` in the password. Write these percent-encoded (`%2F`, `%3F`, `%23`, `%5C`). An `@` after the host and port is now accepted only directly after a `/`, as in `/@vite/client`. A password that ends in `/` may still not be recognised, and writing that `/` as `%2F` avoids it.
 - FIXED: A password with a tab or a non-breaking space in it is now also removed where `cloudflared` writes that character as an escape in the tunnel's log.
 
 ## [0.4.0] - 2026-12-29

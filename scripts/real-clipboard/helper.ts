@@ -21,9 +21,11 @@ interface Plan {
   /** False switches the clear at close off, to see the check fail without it */
   clearAtClose: boolean;
   /** Start a quick tunnel, so that the shutdown has a child process to stop */
-  tunnel: boolean;
+  tunnel?: boolean;
   /** Makes PowerShell slow to start its work, as a cold one is */
-  powershellDelayMs: number;
+  powershellDelayMs?: number;
+  /** The command that ends the window; without one the driver ends it */
+  ending?: string;
 }
 
 const folder = process.env.TUNNELFY_CLIPBOARD_RUN as string;
@@ -47,9 +49,29 @@ function slowPowershell(delayMs: number): void {
   };
 }
 
+/** Ends the window once the driver has looked at the clipboard from outside */
+async function endWindow(command: string): Promise<void> {
+  while (!fs.existsSync(path.join(folder, "close"))) {
+    await pause(100);
+  }
+  note(`ending the window: ${command}`);
+  // A reload cuts the command off, which is no failure; the driver sees whether the window ended
+  await vscode.commands.executeCommand(command).then(undefined, () => undefined);
+}
+
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   try {
     const plan: Plan = JSON.parse(fs.readFileSync(path.join(folder, "plan.json"), "utf8"));
+    if (fs.existsSync(path.join(folder, "ready.json"))) {
+      // Tunnelfy stays off after a reload: its check at the start would hide a failed clear
+      if (fs.existsSync(path.join(folder, "again"))) {
+        await activateTunnelfy(context);
+        note("started again");
+      } else {
+        note("the window is back");
+      }
+      return;
+    }
     // Nobody can answer the warning dialog on a runner
     Messages.showWarning = async () => "Continue";
 
@@ -81,20 +103,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
 
     const audit = new TokenAuditService(context);
+    // Before the first copy, so that the driver never thinks it is within the 30 seconds when it is not
+    const copiedAt = Date.now();
     if (plan.earlierToken) {
       await copyTokenToClipboard(plan.earlierToken, audit);
     }
     await copyTokenToClipboard(plan.token, audit);
-    const ready = { pid: process.pid, childPid, copiedAt: Date.now(), message: Messages.TOKEN_COPIED };
+    const ready = { pid: process.pid, childPid, copiedAt, message: Messages.TOKEN_COPIED };
     fs.writeFileSync(path.join(folder, "ready.tmp"), JSON.stringify(ready));
     fs.renameSync(path.join(folder, "ready.tmp"), path.join(folder, "ready.json"));
 
-    // Closed once the driver has looked at the clipboard from outside
-    while (!fs.existsSync(path.join(folder, "close"))) {
-      await pause(100);
+    if (plan.ending) {
+      // Not awaited: VS Code calls deactivate only for an extension whose activation has ended
+      void endWindow(plan.ending);
     }
-    note("closing the window");
-    await vscode.commands.executeCommand("workbench.action.closeWindow");
   } catch (error) {
     note(`failed: ${error instanceof Error ? error.stack : String(error)}`);
   }

@@ -9,6 +9,7 @@ import * as vscode from "vscode";
 import childProcess = require("child_process");
 import { activate, deactivate } from "../../extension";
 import { TunnelManager } from "../../services/cloudflared";
+import * as clipboardModule from "../../utils/clipboard";
 import {
   CLIPBOARD_TIMEOUT_MS,
   LEFT_TOKEN_MAX_AGE_MS,
@@ -20,7 +21,7 @@ import {
 } from "../../utils/clipboard";
 import * as systemClipboard from "../../utils/systemClipboard";
 import { CLOSE_WAIT_MS, ClipboardWindow, setUpClearAtClose } from "../../utils/systemClipboard";
-import { LogComponent, Logger } from "../../utils/logger";
+import { LogComponent, Logger, LogLevel } from "../../utils/logger";
 import { Messages } from "../../utils/messages";
 import { TestExtensionContext, TestMemento } from "./testUtils";
 
@@ -39,7 +40,11 @@ const MAC: ClipboardWindow = { platform: "darwin", remoteName: undefined, deskto
 const WINDOWS: ClipboardWindow = { platform: "win32", remoteName: undefined, desktop: true, systemRoot: "C:\\Windows" };
 const LINUX: ClipboardWindow = { platform: "linux", remoteName: undefined, desktop: true };
 
+/** What a tool looks like to the code that started it */
+type FakeChild = EventEmitter & { stdin: EventEmitter; stdout: EventEmitter };
+
 interface Started {
+  child: FakeChild;
   file: string;
   args: string[];
   options: childProcess.SpawnOptions;
@@ -58,9 +63,10 @@ function fakeTools(sandbox: sinon.SinonSandbox) {
     names: () => tools.started.map(({ file }) => file.split(/[\\/]/).pop()),
   };
   sandbox.stub(childProcess, "spawn").callsFake(((file: string, args: string[], options: childProcess.SpawnOptions) => {
-    const child = new EventEmitter() as EventEmitter & { stdin: unknown; stdout: EventEmitter };
+    const child = new EventEmitter() as FakeChild;
     child.stdout = new EventEmitter();
     const started: Started = {
+      child,
       file,
       args,
       options,
@@ -160,15 +166,69 @@ suite("A copied token when its window closes (TUNNEL-97)", () => {
 
       assert.deepStrictEqual(tools.started.map(({ file }) => file), ["/usr/bin/pbpaste", "/usr/bin/pbcopy"]);
       assert.deepStrictEqual(tools.started.map(({ input }) => input), ["", ""]);
+      // The token is in no argument or environment variable, which other programs can read
+      assert.deepStrictEqual(
+        tools.started.map(({ args, options }) => [args, options.env]),
+        [
+          [[], undefined],
+          [[], undefined],
+        ],
+      );
+      await clock.tickAsync(CLOSE_WAIT_MS);
+      assert.doesNotMatch(log(), /Could not clear/);
     });
 
-    test("something else on the clipboard stays", async () => {
+    for (const [what, other] of [
+      ["something else", "something else"],
+      ["the token with a line end after it", `${TOKEN}\n`],
+    ] as const) {
+      test(`${what} on the clipboard stays`, async () => {
+        await copy();
+        tools.held = other;
+
+        await close();
+
+        assert.deepStrictEqual(tools.names(), ["pbpaste"]);
+      });
+    }
+
+    test("a token that pbpaste prints in two pieces is cleared", async () => {
       await copy();
-      tools.held = "something else";
+      tools.held = TOKEN.slice(10);
+      tools.ending = "never";
 
-      await close();
+      const closing = close();
+      tools.ending = 0;
+      tools.started[0].child.stdout.emit("data", Buffer.from(TOKEN.slice(0, 10)));
+      tools.started[0].end();
+      await closing;
 
-      assert.deepStrictEqual(tools.names(), ["pbpaste"]);
+      assert.deepStrictEqual(tools.names(), ["pbpaste", "pbcopy"]);
+    });
+
+    test("a tool that cannot be started is logged, and the shutdown goes on", async () => {
+      await copy();
+      tools.ending = "never";
+
+      const closing = close();
+      // Thrown here if nothing listens
+      tools.started[0].child.emit("error", new Error("spawn /usr/bin/pbpaste ENOENT"));
+      await closing;
+
+      assert.match(log(), /Could not clear the token from the clipboard at close: spawn \/usr\/bin\/pbpaste ENOENT/);
+    });
+
+    test("a tool that ends before it has read its input is logged, and the shutdown goes on", async () => {
+      await copy();
+      tools.ending = "never";
+
+      const closing = close();
+      // Thrown here if nothing listens
+      tools.started[0].child.stdin.emit("error", new Error("write EPIPE"));
+      tools.started[0].end(1);
+      await closing;
+
+      assert.match(log(), /Could not clear the token from the clipboard at close: pbpaste ended with code 1/);
     });
 
     test("with nothing pending, no program is started and the clipboard is not read", async () => {
@@ -242,17 +302,19 @@ suite("A copied token when its window closes (TUNNEL-97)", () => {
       };
       const written: string[] = [];
       const logger = Logger.getInstance() as any;
+      sandbox.stub(logger, "currentLogLevel").value(LogLevel.DEBUG);
       sandbox.stub(logger, "outputChannel").value({ appendLine: gone, show: gone, dispose: () => undefined });
       sandbox.stub(logger, "fileStream").value({ write: (line: string) => written.push(line), end: () => undefined });
       await copy();
       tools.ending = 1;
 
       await close();
+      Logger.getInstance().debug(LogComponent.TOKEN, "made-up detail");
       Logger.getInstance().info(LogComponent.TOKEN, "made-up note");
       Logger.getInstance().error(LogComponent.TOKEN, "made-up failure");
 
       assert.match(written.join(""), /Could not clear the token from the clipboard at close: pbpaste ended with code 1/);
-      assert.match(written.join(""), /made-up note[\s\S]*made-up failure/);
+      assert.match(written.join(""), /made-up detail[\s\S]*made-up note[\s\S]*made-up failure/);
     });
 
     test("both messages say that closing the window clears it", () => {
@@ -285,6 +347,12 @@ suite("A copied token when its window closes (TUNNEL-97)", () => {
       ]);
       // cmd.exe reads these as its own, even inside the quotes around the script
       assert.doesNotMatch(args[args.length - 1], /["%!^]/);
+      assert.strictEqual(
+        args[args.length - 1],
+        "$ErrorActionPreference = 'Stop'; $tokens = @($input); $held = Get-Clipboard -Raw; " +
+          "if ($held -and ($tokens -ccontains $held)) { Set-Clipboard -Value $null }",
+        "only the real clipboard job runs this script: start it (_DEV/DEVELOPMENT_README.md), then change this text",
+      );
       // A detached PowerShell exits with code 0 without running its script
       assert.deepStrictEqual(
         [options.detached, options.windowsHide, options.shell, options.timeout],
@@ -316,6 +384,8 @@ suite("A copied token when its window closes (TUNNEL-97)", () => {
     ["Windows with no Windows folder known", { ...WINDOWS, systemRoot: undefined }],
   ] as const) {
     test(`in ${where} no program is started and the messages promise no clearing at close`, async () => {
+      // What an earlier activation said counts no more
+      setUpClearAtClose(MAC);
       setUpClearAtClose(window);
       await copy();
 
@@ -335,6 +405,7 @@ suite("A copied token when its window closes (TUNNEL-97)", () => {
       await clock.tickAsync(CLIPBOARD_TIMEOUT_MS);
 
       assert.deepStrictEqual([clipboard.text, store.get(LAST_COPY)], ["", undefined]);
+      assert.ok(!log().includes(TOKEN), "the token is in the log");
     });
 
     test("of a later copy in another window stays", async () => {
@@ -378,6 +449,7 @@ suite("A copied token when its window closes (TUNNEL-97)", () => {
       await clock.tickAsync(0);
 
       assert.strictEqual(clipboard.text, "");
+      assert.ok(!log().includes(TOKEN), "the token is in the log");
     });
 
     for (const [what, text] of [
@@ -421,6 +493,23 @@ suite("A copied token when its window closes (TUNNEL-97)", () => {
       await clock.tickAsync(1);
 
       assert.strictEqual(clipboard.text, "");
+    });
+
+    test("a time a little ahead of this window's clock is looked at after 30 seconds", async () => {
+      await start(-5000);
+
+      await clock.tickAsync(CLIPBOARD_TIMEOUT_MS - 1);
+      assert.strictEqual(clipboard.readText.callCount, 0);
+      await clock.tickAsync(1);
+
+      assert.strictEqual(clipboard.text, "");
+    });
+
+    test("a time 30 seconds ahead is no time of a copy, and the clipboard is not read", async () => {
+      await start(-CLIPBOARD_TIMEOUT_MS);
+      await clock.tickAsync(2 * CLIPBOARD_TIMEOUT_MS);
+
+      assert.deepStrictEqual([clipboard.readText.callCount, clipboard.text], [0, TOKEN]);
     });
 
     for (const [what, now] of [
@@ -478,6 +567,8 @@ suite("A copied token when its window closes (TUNNEL-97)", () => {
       encoded(null),
       encoded(["a", "t", "s"]),
       encoded({ a: "one", t: "two", s: 3 }),
+      encoded({ a: "one", s: "three" }),
+      encoded({ t: "two", s: "three" }),
     ]) {
       assert.strictEqual(isIssuedTunnelToken(other), false, other);
     }
@@ -551,6 +642,23 @@ suite("Activation and shutdown of a window with a copied token (TUNNEL-97)", () 
       desktop: true,
       systemRoot: process.env.SystemRoot || process.env.windir,
     });
+  });
+
+  test("activation in a browser says that it is no desktop window", async () => {
+    sandbox.stub(vscode.env, "uiKind").value(vscode.UIKind.Web);
+
+    await activate(context);
+
+    assert.strictEqual(setUp.lastCall.args[0].desktop, false);
+  });
+
+  test("the check for a token left behind is cancelled with the window", async () => {
+    const check = sandbox.spy(clipboardModule, "clearLeftTokenAtStart");
+
+    await activate(context);
+
+    assert.strictEqual(check.callCount, 1);
+    assert.ok(context.subscriptions.includes(check.firstCall.returnValue), "nothing cancels the check");
   });
 
   test("activation clears a token left behind, without waiting for the clipboard", async () => {

@@ -18,6 +18,8 @@ const ROOT = path.resolve(__dirname, "..", "..");
 const WINDOWS = process.platform === "win32";
 /** The 30 seconds after which Tunnelfy clears the clipboard by itself */
 const TIMEOUT_MS = 30000;
+/** Written down, so that a scenario that is lost by mistake is a failure */
+const EXPECTED_SCENARIOS = WINDOWS ? 10 : 8;
 
 const say = (line) => console.log(`real-clipboard: ${line}`);
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -37,10 +39,24 @@ function run(file, args, input = "") {
 const powershell = (script, input) =>
   run("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", script], input);
 
+/** Another program can hold the clipboard for a moment. That must not read as an empty one. */
+function readHeld() {
+  const script = "$ErrorActionPreference = 'Stop'; $held = Get-Clipboard -Raw; if ($held) { [Console]::Out.Write($held) }";
+  for (let left = 4; ; left--) {
+    try {
+      return powershell(script);
+    } catch (error) {
+      if (left === 0) {
+        throw error;
+      }
+    }
+  }
+}
+
 /** The system clipboard, as any other program sees it */
 const clipboard = WINDOWS
   ? {
-      read: () => powershell("$held = Get-Clipboard -Raw; if ($held) { [Console]::Out.Write($held) }"),
+      read: readHeld,
       // Set-Clipboard refuses an empty text, and takes $null to empty the clipboard
       write: (text) =>
         powershell(text ? "Set-Clipboard -Value ([Console]::In.ReadToEnd())" : "Set-Clipboard -Value $null", text),
@@ -142,28 +158,32 @@ async function downloadVSCode() {
 
 const read = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "");
 
-/**
- * Opens a window, has it copy a token, closes it before the 30 seconds are over and returns what
- * the clipboard holds afterwards.
- */
-async function closeWindow(setup, name, options) {
-  const { inBetween, earlierToken, clearAtClose = true, tunnel = false, powershellDelayMs = 0 } = options;
+/** The folder of one scenario: what its window is to do, and the settings of its VS Code */
+function prepare(setup, name, plan) {
   const work = path.join(setup.work, name);
   const userData = path.join(work, "u");
   fs.mkdirSync(path.join(userData, "User"), { recursive: true });
   fs.writeFileSync(
     path.join(userData, "User", "settings.json"),
-    JSON.stringify({ "telemetry.telemetryLevel": "off", "update.mode": "none", "window.restoreWindows": "none" }),
+    JSON.stringify({
+      "telemetry.telemetryLevel": "off",
+      "update.mode": "none",
+      "window.restoreWindows": "none",
+      "window.confirmBeforeClose": "never",
+    }),
   );
   const token = madeUpToken(name);
-  fs.writeFileSync(path.join(work, "plan.json"), JSON.stringify({ token, earlierToken, clearAtClose, tunnel, powershellDelayMs }));
+  fs.writeFileSync(path.join(work, "plan.json"), JSON.stringify({ token, clearAtClose: true, ...plan }));
   clipboard.write("made-up text from before");
+  return { work, token, helperLog: path.join(work, "helper.log") };
+}
 
+function openWindow(setup, work) {
   const env = { ...process.env, TUNNELFY_CLIPBOARD_RUN: work };
   delete env.ELECTRON_RUN_AS_NODE;
   const pathName = Object.keys(env).find((key) => key.toUpperCase() === "PATH");
   env[pathName] = `${setup.stub}${path.delimiter}${env[pathName]}`;
-  const code = childProcess.spawn(
+  return childProcess.spawn(
     setup.vscode,
     [
       "--no-sandbox",
@@ -174,24 +194,59 @@ async function closeWindow(setup, name, options) {
       "--skip-release-notes",
       "--use-inmemory-secretstorage",
       "--force-disable-user-env",
-      `--user-data-dir=${userData}`,
+      `--user-data-dir=${path.join(work, "u")}`,
       `--extensions-dir=${path.join(work, "x")}`,
       `--extensionDevelopmentPath=${setup.extension}`,
       "--new-window",
     ],
     { env, stdio: "ignore" },
   );
+}
 
-  const helperLog = path.join(work, "helper.log");
+const ended = (code) => code.exitCode !== null || code.signalCode !== null;
+
+/** Ends what openWindow started, by the pid this run was given */
+function killWindow(code) {
+  if (ended(code)) {
+    return;
+  }
+  if (WINDOWS) {
+    childProcess.spawnSync("taskkill", ["/pid", String(code.pid), "/t", "/f"], { stdio: "ignore" });
+  } else {
+    code.kill("SIGKILL");
+  }
+}
+
+function sayHelperLog(name, helperLog) {
+  for (const line of read(helperLog).split("\n").filter(Boolean)) {
+    say(`${name}: helper: ${line}`);
+  }
+}
+
+/** Waits until the window has copied the token, and sees it on the clipboard from outside */
+async function copied(name, { work, token, helperLog }) {
+  const ready = await until("copy in the window", 120000, () => {
+    assert.ok(!read(helperLog).includes("failed:"), "the helper failed");
+    const file = path.join(work, "ready.json");
+    return fs.existsSync(file) && JSON.parse(fs.readFileSync(file, "utf8"));
+  });
+  say(`${name}: message in the window: "${ready.message}"`);
+  assert.strictEqual(describe(clipboard.read(), token), "the token", "the copy did not reach the clipboard");
+  return ready;
+}
+
+/**
+ * Opens a window, has it copy a token, ends it before the 30 seconds are over and returns what
+ * the clipboard holds afterwards. `ending` is the command of VS Code that ends the window.
+ */
+async function closeWindow(setup, name, options) {
+  const { inBetween, tunnel = false, powershellDelayMs = 0, ending = "workbench.action.closeWindow" } = options;
+  const prepared = prepare(setup, name, { ...options, ending });
+  const { work, token, helperLog } = prepared;
+  const code = openWindow(setup, work);
   let ready;
   try {
-    ready = await until("copy in the window", 120000, () => {
-      assert.ok(!read(helperLog).includes("failed:"), "the helper failed");
-      const file = path.join(work, "ready.json");
-      return fs.existsSync(file) && JSON.parse(fs.readFileSync(file, "utf8"));
-    });
-    say(`${name}: message in the window: "${ready.message}"`);
-    assert.strictEqual(describe(clipboard.read(), token), "the token", "the copy did not reach the clipboard");
+    ready = await copied(name, prepared);
     if (tunnel) {
       assert.ok(ready.childPid && alive(ready.childPid), "there is no running child process");
     }
@@ -205,6 +260,15 @@ async function closeWindow(setup, name, options) {
     assert.ok(goneAfter < TIMEOUT_MS, `the window closed only ${goneAfter} ms after the copy`);
     say(`${name}: extension host gone ${goneAfter} ms after the copy`);
     assert.match(read(helperLog), /deactivate started/, "the shutdown code did not run");
+
+    if (ending === "workbench.action.quit") {
+      await until("end of VS Code", 30000, () => ended(code));
+      say(`${name}: VS Code has ended`);
+    }
+    if (ending === "workbench.action.reloadWindow") {
+      await until("return of the window", 60000, () => read(helperLog).includes("the window is back"));
+      assert.ok(!ended(code), "VS Code ended instead of loading the window again");
+    }
 
     // A tool may still be at work, though nothing that started it is left
     const cleared = inBetween ?? token;
@@ -227,20 +291,51 @@ async function closeWindow(setup, name, options) {
     say(`${name}: clipboard afterwards: ${describe(held, token)}, ${Date.now() - ready.copiedAt} ms after the copy`);
     return { held, token };
   } finally {
-    for (const line of read(helperLog).split("\n").filter(Boolean)) {
-      say(`${name}: helper: ${line}`);
-    }
+    sayHelperLog(name, helperLog);
     if (ready?.childPid && alive(ready.childPid)) {
       process.kill(ready.childPid);
     }
-    // By the pid this run started itself
-    if (code.exitCode === null && code.signalCode === null) {
-      if (WINDOWS) {
-        childProcess.spawnSync("taskkill", ["/pid", String(code.pid), "/t", "/f"], { stdio: "ignore" });
-      } else {
-        code.kill("SIGKILL");
-      }
+    killWindow(code);
+    await pause(2000);
+  }
+}
+
+/**
+ * Has a window copy a token and kills VS Code, so that no code runs at the end. Starts VS Code
+ * again with the same user data and returns what the clipboard holds after that. This is the one
+ * way to see that the stored time outlives a crash and that a starting window reaches the clipboard.
+ */
+async function crashAndStartAgain(setup, name) {
+  const prepared = prepare(setup, name, {});
+  const { work, token, helperLog } = prepared;
+  let code = openWindow(setup, work);
+  try {
+    const ready = await copied(name, prepared);
+    // The extension host first: it runs the shutdown code when it sees the rest of VS Code go
+    process.kill(ready.pid, "SIGKILL");
+    killWindow(code);
+    await until("end of VS Code", 30000, () => ended(code) && !alive(ready.pid));
+    await pause(2000);
+    assert.doesNotMatch(read(helperLog), /deactivate started/, "the shutdown code ran, so this was no crash");
+    assert.strictEqual(describe(clipboard.read(), token), "the token", "the token was gone before the next start");
+
+    fs.writeFileSync(path.join(work, "again"), "");
+    code = openWindow(setup, work);
+    await until("next start of Tunnelfy", 120000, () => {
+      assert.ok(!read(helperLog).includes("failed:"), "the helper failed");
+      return read(helperLog).includes("started again");
+    });
+    say(`${name}: Tunnelfy started again ${Date.now() - ready.copiedAt} ms after the copy`);
+    let held = clipboard.read();
+    for (const end = Date.now() + TIMEOUT_MS + 15000; held === token && Date.now() < end; ) {
+      await pause(500);
+      held = clipboard.read();
     }
+    say(`${name}: clipboard afterwards: ${describe(held, token)}, ${Date.now() - ready.copiedAt} ms after the copy`);
+    return { held, token };
+  } finally {
+    sayHelperLog(name, helperLog);
+    killWindow(code);
     await pause(2000);
   }
 }
@@ -271,6 +366,18 @@ async function main() {
       const { held } = await closeWindow(setup, "other", { inBetween: "made-up other text" });
       assert.strictEqual(held, "made-up other text");
     },
+    "a copied token is gone after the window is reloaded": async () => {
+      const { held, token } = await closeWindow(setup, "reloaded", { ending: "workbench.action.reloadWindow" });
+      assert.strictEqual(describe(held, token), "empty");
+    },
+    "a copied token is gone after VS Code is quit": async () => {
+      const { held, token } = await closeWindow(setup, "quit", { ending: "workbench.action.quit" });
+      assert.strictEqual(describe(held, token), "empty");
+    },
+    "a token left by a crash is gone after the next start": async () => {
+      const { held, token } = await crashAndStartAgain(setup, "crash");
+      assert.strictEqual(describe(held, token), "empty");
+    },
     ...(WINDOWS && {
       "with a child process to stop, the token is gone and the child too": async () => {
         const { held, token } = await closeWindow(setup, "child", { tunnel: true });
@@ -296,6 +403,7 @@ async function main() {
   };
 
   say(`system ${process.platform} ${os.release()}, processor ${process.arch}`);
+  assert.strictEqual(Object.keys(scenarios).length, EXPECTED_SCENARIOS, "the number of scenarios");
   const failed = [];
   try {
     setup.stub = buildStub(work);

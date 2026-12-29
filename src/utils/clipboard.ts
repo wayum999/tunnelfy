@@ -56,20 +56,38 @@ export async function copyTokenToClipboard(
     const pending = { token };
     pendingTokens.add(pending);
     tokenCopies += 1;
-    await vscode.env.clipboard.writeText(token);
-    await auditService.recordEvent({
-      action: "copy",
-      tunnelId: "unknown",
-      success: true,
-    });
+    try {
+      await vscode.env.clipboard.writeText(token);
+    } catch (error) {
+      // The token never reached the clipboard, so there is nothing to protect
+      pendingTokens.delete(pending);
+      throw error;
+    }
+    try {
+      await auditService.recordEvent({
+        action: "copy",
+        tunnelId: "unknown",
+        success: true,
+      });
+    } catch (error) {
+      // No clearing is set up after this, so the note gets its own end
+      setTimeout(() => pendingTokens.delete(pending), CLIPBOARD_TIMEOUT_MS);
+      throw error;
+    }
 
     const timeout = setTimeout(async () => {
-      const currentClipboard = await vscode.env.clipboard.readText();
-      if (currentClipboard === token) {
-        await vscode.env.clipboard.writeText("");
-        logger.debug(LogComponent.TOKEN, "Cleared token from clipboard");
+      try {
+        const currentClipboard = await vscode.env.clipboard.readText();
+        if (currentClipboard === token) {
+          await vscode.env.clipboard.writeText("");
+          logger.debug(LogComponent.TOKEN, "Cleared token from clipboard");
+        }
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        logger.warn(LogComponent.TOKEN, `Could not clear the token from the clipboard: ${reason}`);
+      } finally {
+        pendingTokens.delete(pending);
       }
-      pendingTokens.delete(pending);
     }, CLIPBOARD_TIMEOUT_MS);
 
     return new vscode.Disposable(() => {

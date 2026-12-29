@@ -7,7 +7,7 @@ import { announceQuickTunnel } from "../../commands/quickTunnelShare";
 import { QuickTunnelTreeItem } from "../../views/quickTunnelTreeView";
 import { QuickTunnelConnection, QuickTunnelResult, TunnelManager } from "../../services/cloudflared";
 import { TunnelProcessRegistry } from "../../services/cloudflared/TunnelProcessRegistry";
-import { CLIPBOARD_TIMEOUT_MS, copyTokenToClipboard } from "../../utils/clipboard";
+import { CLIPBOARD_TIMEOUT_MS, copyTokenToClipboard, isTokenOnClipboard } from "../../utils/clipboard";
 import { Logger } from "../../utils/logger";
 import { Messages } from "../../utils/messages";
 import { createFakeKill, createFakeSpawn, createRecordingLogger, FakeSpawn, tick, wait } from "./fakeProcess";
@@ -200,6 +200,62 @@ suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
       clear: () => clock.tickAsync(CLIPBOARD_TIMEOUT_MS),
     };
   }
+
+  suite("and the note of a copied token, when something fails", () => {
+    const refusal = async () => {
+      throw new Error("made-up refusal");
+    };
+    let clock: sinon.SinonFakeTimers;
+
+    setup(() => {
+      clock = sandbox.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      sandbox.stub(Messages, "showWarning").resolves("Continue");
+    });
+
+    const copyToken = (token: string, recordEvent: () => Promise<void> = async () => undefined) =>
+      copyTokenToClipboard(token, { recordEvent } as never);
+
+    /** True while the token is still noted: it is put on the clipboard so that the note can answer */
+    async function noted(token: string): Promise<boolean> {
+      desktop.clipboard.text = token;
+      return isTokenOnClipboard();
+    }
+
+    test("a token that could not be written is forgotten at once", async () => {
+      desktop.asFake.writeText = refusal;
+
+      await assert.rejects(copyToken("made-up-token-unwritten"), /made-up refusal/);
+
+      assert.strictEqual(await noted("made-up-token-unwritten"), false);
+    });
+
+    test("a token whose copy could not be recorded is protected, then forgotten after 30 seconds", async () => {
+      await assert.rejects(copyToken("made-up-token-unrecorded", refusal), /made-up refusal/);
+
+      await clock.tickAsync(CLIPBOARD_TIMEOUT_MS - 1);
+      assert.strictEqual(await noted("made-up-token-unrecorded"), true);
+      await clock.tickAsync(1);
+      assert.strictEqual(await noted("made-up-token-unrecorded"), false);
+      // Nothing clears it in this case, as before
+      assert.strictEqual(desktop.clipboard.text, "made-up-token-unrecorded");
+    });
+
+    for (const [what, token, breakClipboard] of [
+      ["read", "made-up-token-clear-unread", () => (desktop.asFake.readText = refusal)],
+      ["written", "made-up-token-clear-unwritten", () => (desktop.asFake.writeText = refusal)],
+    ] as const) {
+      test(`a token is forgotten after 30 seconds when the clipboard cannot be ${what} to clear it`, async () => {
+        await copyToken(token);
+        const working = { readText: desktop.asFake.readText, writeText: desktop.asFake.writeText };
+        breakClipboard();
+
+        await clock.tickAsync(CLIPBOARD_TIMEOUT_MS);
+
+        Object.assign(desktop.asFake, working);
+        assert.strictEqual(await noted(token), false);
+      });
+    }
+  });
 
   suite("and a copied tunnel token", () => {
     let tokens: ReturnType<typeof fakeTokens>;

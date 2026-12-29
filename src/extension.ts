@@ -127,8 +127,6 @@ export async function activate(context: vscode.ExtensionContext) {
 
         // Recognise tunnels an earlier session started; runs in the background
         startReconcile(manager, logger);
-        // Old tunnel logs are removed in the background too
-        startLogCleanup(manager, logger);
 
         // cloudflared is not probed here: the actions that run it check for it
         // when they need it, so activation never spawns it or fails for its absence
@@ -157,19 +155,6 @@ export function startReconcile(manager: Pick<TunnelManager, 'reconcileOwned'>, l
         logger.warn(
             LogComponent.EXTENSION,
             `Reconciling owned tunnels failed: ${error instanceof Error ? error.message : String(error)}`
-        );
-    });
-}
-
-/**
- * Starts removing old tunnel logs without awaiting it, so the start is not held up.
- * Failures are logged, never thrown.
- */
-export function startLogCleanup(manager: Pick<TunnelManager, 'cleanupOldLogs'>, logger: Logger): void {
-    manager.cleanupOldLogs().catch((error: unknown) => {
-        logger.warn(
-            LogComponent.EXTENSION,
-            `Removing old tunnel logs failed: ${error instanceof Error ? error.message : String(error)}`
         );
     });
 }

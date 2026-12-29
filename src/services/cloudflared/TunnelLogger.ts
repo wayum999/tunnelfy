@@ -11,9 +11,6 @@ const OUTPUT_SOURCES: readonly OutputSource[] = ["stdout", "stderr"];
 /** Longest unfinished line held back whole before it is written in part */
 const MAX_HELD = 64 * 1024;
 
-/** A log file written here: a tunnel's or a quick tunnel's id, and the number it got when rotated */
-const TUNNEL_LOG = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|quick-\d+-\d+)(?:\.[1-5])?\.log$/i;
-
 /**
  * TunnelLogger - Manages logging for Cloudflare tunnels
  *
@@ -395,11 +392,10 @@ export class TunnelLogger {
   }
 
   /**
-   * Cleans up tunnel log files older than 7 days
+   * Cleans up log files older than 7 days
    * This helps prevent disk space issues from abandoned or inactive tunnels
-   * @param isRunning Asked just before a file is removed; a running tunnel's logs stay
    */
-  async cleanupOldLogs(isRunning: (tunnelId: string) => boolean = () => false): Promise<void> {
+  async cleanupOldLogs(): Promise<void> {
     try {
       const files = await fsPromises.readdir(this.logDir);
       const now = Date.now();
@@ -408,20 +404,10 @@ export class TunnelLogger {
       await Promise.all(
         files.map(async (file) => {
           try {
-            // Anything else in this folder is not ours to remove
-            const tunnelId = TUNNEL_LOG.exec(file)?.[1];
-            if (!tunnelId) {
-              return;
-            }
             const filePath = path.join(this.logDir, file);
-            const stats = await fsPromises.lstat(filePath);
+            const stats = await fsPromises.stat(filePath);
 
-            if (
-              stats.isFile() &&
-              now - stats.mtime.getTime() > maxAge &&
-              !this.activeStreams.has(tunnelId) &&
-              !isRunning(tunnelId)
-            ) {
+            if (now - stats.mtime.getTime() > maxAge) {
               await fsPromises.unlink(filePath);
               this.baseLogger.info(
                 LogComponent.TUNNEL,
@@ -429,12 +415,7 @@ export class TunnelLogger {
               );
             }
           } catch (error) {
-            // Gone already: every window cleans the same folder
-            if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-              return;
-            }
-            // A warning: an error would open the Output panel at startup
-            this.baseLogger.warn(
+            this.baseLogger.error(
               LogComponent.TUNNEL,
               `Error processing file ${file}: ${error}`,
             );
@@ -442,7 +423,7 @@ export class TunnelLogger {
         }),
       );
     } catch (error) {
-      this.baseLogger.warn(
+      this.baseLogger.error(
         LogComponent.TUNNEL,
         `Error cleaning up old logs: ${error}`,
       );

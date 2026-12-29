@@ -6,10 +6,9 @@ import * as sinon from "sinon";
 import * as vscode from "vscode";
 import { registerQuickTunnelCommands } from "../../commands/quickTunnelCommands";
 import { registerTunnelCommands } from "../../commands/tunnelCommands";
-import { startLogCleanup } from "../../extension";
 import { TunnelManager } from "../../services/cloudflared";
 import { TunnelLogger } from "../../services/cloudflared/TunnelLogger";
-import { OWNED_TUNNELS_KEY, TunnelProcessRegistry } from "../../services/cloudflared/TunnelProcessRegistry";
+import { TunnelProcessRegistry } from "../../services/cloudflared/TunnelProcessRegistry";
 import * as cloudflaredUtils from "../../utils/cloudflaredUtils";
 import { Logger, LogComponent } from "../../utils/logger";
 import { Messages } from "../../utils/messages";
@@ -22,8 +21,6 @@ import { TestMemento } from "./testUtils";
 // rule to remove must not be what makes another one pass.
 
 const TUNNEL_ID = "123e4567-e89b-12d3-a456-426614174000";
-const OTHER_ID = "223e4567-e89b-12d3-a456-426614174000";
-const THIRD_ID = "323e4567-e89b-12d3-a456-426614174000";
 const URL_A = "https://alpha-bravo.trycloudflare.com";
 
 // What cloudflared 2026.12.2 writes. logClientOptions (cmd/cloudflared/tunnel/configuration.go)
@@ -510,134 +507,5 @@ suite("An address with a slash in its password is refused (TUNNEL-114)", () => {
     await commands["tunnelfy.startTunnel"](new TunnelTreeItem("web", TUNNEL_ID, "stopped", "local", false));
 
     assertRefused();
-  });
-});
-
-suite("Old tunnel logs (TUNNEL-114)", () => {
-  let folder: string;
-  let logs: string;
-  let memento: TestMemento;
-  let manager: TunnelManager;
-  let registry: TunnelProcessRegistry;
-  let lines: ReturnType<typeof createRecordingLogger>["lines"];
-  let logger: Logger;
-
-  setup(() => {
-    folder = temporaryFolder();
-    logs = path.join(folder, "logs", "tunnels");
-    ({ logger, lines } = createRecordingLogger());
-    memento = new TestMemento();
-    registry = new TunnelProcessRegistry({ memento, logger, probe: async () => ({ state: "unknown" }) });
-    const context = { globalStoragePath: folder, globalState: memento } as unknown as vscode.ExtensionContext;
-    manager = new TunnelManager(context, logger, {} as any, {} as any, registry);
-  });
-
-  teardown(() => {
-    manager.dispose();
-    registry.dispose();
-    fs.rmSync(folder, { recursive: true, force: true });
-  });
-
-  function file(name: string, ageInDays: number): void {
-    const full = path.join(logs, name);
-    fs.writeFileSync(full, "made-up line\n");
-    const time = new Date(Date.now() - ageInDays * 24 * 60 * 60 * 1000);
-    fs.utimesSync(full, time, time);
-  }
-
-  /** A tunnel that another window started and recorded */
-  const record = (tunnelId: string) => ({
-    tunnelId, pid: 4242, startedAt: 1, kind: "named", target: "http://localhost:8080", ownerPid: 4141,
-  });
-  const names = () => fs.readdirSync(logs).sort();
-
-  test("those older than 7 days are removed, rotated ones too, and no other file", async () => {
-    file(`${TUNNEL_ID}.log`, 8);
-    file(`${TUNNEL_ID}.5.log`, 8);
-    file("quick-8080-1700000000000.log", 8);
-    file(`${OTHER_ID}.log`, 6);
-    const others = ["extension.log", "notes.txt", `${THIRD_ID}.log.bak`, `copy of ${THIRD_ID}.log`, "quick-notes.log"];
-    for (const name of others) {
-      file(name, 30);
-    }
-    const folderNamedLikeOne = path.join(logs, `${THIRD_ID}.log`);
-    fs.mkdirSync(folderNamedLikeOne);
-    const old = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-    fs.utimesSync(folderNamedLikeOne, old, old);
-
-    await manager.cleanupOldLogs();
-
-    assert.deepStrictEqual(names(), [...others, `${OTHER_ID}.log`, `${THIRD_ID}.log`].sort());
-    assert.deepStrictEqual(lines.filter(({ level }) => level !== "info"), []);
-  });
-
-  test("those of a tunnel recorded as running stay, also in another window", async () => {
-    await memento.update(OWNED_TUNNELS_KEY, [record(TUNNEL_ID)]);
-    file(`${TUNNEL_ID}.log`, 8);
-    file(`${TUNNEL_ID}.1.log`, 9);
-    file(`${OTHER_ID}.log`, 8);
-
-    await manager.cleanupOldLogs();
-
-    assert.deepStrictEqual(names(), [`${TUNNEL_ID}.1.log`, `${TUNNEL_ID}.log`]);
-  });
-
-  test("a record that is dropped while the start goes on still keeps its log this time", async () => {
-    await memento.update(OWNED_TUNNELS_KEY, [record(TUNNEL_ID)]);
-    file(`${TUNNEL_ID}.log`, 8);
-
-    const cleaning = manager.cleanupOldLogs();
-    void memento.update(OWNED_TUNNELS_KEY, []);
-    await cleaning;
-
-    assert.deepStrictEqual(names(), [`${TUNNEL_ID}.log`]);
-  });
-
-  test("a tunnel that another window starts while the old logs are removed keeps its log", async () => {
-    file(`${TUNNEL_ID}.log`, 8);
-
-    const cleaning = manager.cleanupOldLogs();
-    void memento.update(OWNED_TUNNELS_KEY, [record(TUNNEL_ID)]);
-    await cleaning;
-
-    assert.deepStrictEqual(names(), [`${TUNNEL_ID}.log`]);
-  });
-
-  test("the log this window is writing stays", async () => {
-    const tunnelLogger = new TunnelLogger(logger, folder);
-    tunnelLogger.appendOutput(TUNNEL_ID, "made-up line\n");
-    await wait(20);
-    const time = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
-    fs.utimesSync(tunnelLog(folder, TUNNEL_ID), time, time);
-
-    await tunnelLogger.cleanupOldLogs();
-
-    assert.deepStrictEqual(names(), [`${TUNNEL_ID}.log`]);
-    await tunnelLogger.dispose();
-  });
-
-  test("a failure is a warning, which does not open the Output panel", async () => {
-    file(`${TUNNEL_ID}.log`, 8);
-    sinon.stub(registry, "recordedTunnelIds")
-      .onFirstCall().returns(new Set())
-      .throws(new Error("made-up failure"));
-
-    await manager.cleanupOldLogs();
-
-    assert.deepStrictEqual(names(), [`${TUNNEL_ID}.log`]);
-    assert.deepStrictEqual(lines.map(({ level }) => level), ["warn"]);
-  });
-
-  test("the start does not wait for them, and a failure to begin is only a warning", async () => {
-    let finish!: () => void;
-    const pending = new Promise<void>((resolve) => { finish = resolve; });
-    assert.strictEqual(startLogCleanup({ cleanupOldLogs: () => pending }, logger), undefined);
-    finish();
-
-    startLogCleanup({ cleanupOldLogs: () => Promise.reject(new Error("made-up failure")) }, logger);
-    await wait(10);
-
-    assert.deepStrictEqual(lines.map(({ level }) => level), ["warn"]);
-    assert.ok(lines[0].message.includes("made-up failure"));
   });
 });

@@ -544,11 +544,6 @@ export class TunnelProcessRegistry implements vscode.Disposable {
     return this.owned.get(tunnelId)?.some((entry) => entry.adopted) ?? false;
   }
 
-  /** The ids of every recorded tunnel: this window's, and any other window's */
-  recordedTunnelIds(): Set<string> {
-    return new Set([...this.readPersisted().valid, ...this.entries().map((e) => e.record)].map((r) => r.tunnelId));
-  }
-
   /** One record per tracked process, so a tunnel id can appear more than once. */
   list(kind?: TunnelKind): OwnedTunnelRecord[] {
     return this.entries()

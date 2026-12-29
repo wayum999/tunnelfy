@@ -242,8 +242,7 @@ suite("TunnelLogger Test Suite", () => {
   });
 
   test("should clean up old logs", async () => {
-    // Only files named as tunnel logs are removed, so the id has the shape of a real one
-    const tunnelId = "423e4567-e89b-12d3-a456-426614174000";
+    const tunnelId = "test-tunnel";
     const logFile = path.join(logDir, `${tunnelId}.log`);
 
     // Create test log file

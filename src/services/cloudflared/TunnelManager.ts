@@ -483,18 +483,6 @@ export class TunnelManager {
     await this.registry.reconcile();
   }
 
-  /**
-   * Removes old tunnel log files, except those of tunnels that are running here or in another
-   * window. Failures are logged, not thrown.
-   */
-  async cleanupOldLogs(): Promise<void> {
-    // Read at once: reconcile drops the record of a process it could not check, which may run on
-    const recorded = this.registry.recordedTunnelIds();
-    await this.tunnelLogger.cleanupOldLogs(
-      (tunnelId) => recorded.has(tunnelId) || this.registry.recordedTunnelIds().has(tunnelId),
-    );
-  }
-
   /** Output is over only when the child closes, which can be after it exits */
   private flushOutputOnClose(tunnelId: string, child: cp.ChildProcess): void {
     child.once("close", () => this.tunnelLogger.flushOutput(tunnelId));

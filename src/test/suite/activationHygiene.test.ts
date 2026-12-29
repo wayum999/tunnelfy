@@ -319,7 +319,6 @@ suite("Activation hygiene (TUNNEL-85, TUNNEL-86)", () => {
     let showErrorMessage: sinon.SinonStub;
     let showWarningMessage: sinon.SinonStub;
     let statusBarItem: { tooltip?: string };
-    let cleanupOldLogs: sinon.SinonSpy;
 
     // One directory for the whole run and never removed mid-run: activation points the
     // shared logger's file stream into it, and later suites keep logging there
@@ -347,7 +346,6 @@ suite("Activation hygiene (TUNNEL-85, TUNNEL-86)", () => {
         statusBarItem = { show: () => undefined, hide: () => undefined, dispose: () => undefined } as { tooltip?: string };
         return statusBarItem;
       }) as never);
-      cleanupOldLogs = sandbox.spy(TunnelManager.prototype, "cleanupOldLogs");
 
       await activate(context);
     });
@@ -370,10 +368,6 @@ suite("Activation hygiene (TUNNEL-85, TUNNEL-86)", () => {
     test("each view is registered exactly once", () => {
       const registrations = [...registeredViews, ...treeViews.map(({ id }) => id)].sort();
       assert.deepStrictEqual(registrations, [...VIEW_IDS].sort());
-    });
-
-    test("old tunnel logs are removed once when the extension starts (TUNNEL-114)", () => {
-      sinon.assert.calledOnce(cleanupOldLogs);
     });
 
     test("activation neither spawns nor probes cloudflared", async () => {

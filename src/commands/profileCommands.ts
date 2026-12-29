@@ -4,6 +4,7 @@ import { CloudflareApiService } from "../services/cloudflareApi";
 import { ProfilesProvider } from "../views/profilesView";
 import { TunnelTreeDataProvider } from "../views/tunnelTreeView";
 import { Messages } from "../utils/messages";
+import { stepReached } from "../services/walkthroughProgress";
 
 export function registerProfileCommands(
   context: vscode.ExtensionContext,
@@ -74,6 +75,7 @@ export function registerProfileCommands(
           apiKey,
           selectedAccount.account.id,
         );
+        stepReached("profile");
         profilesProvider.refresh();
 
         // If this was the first profile created, refresh the tunnel list

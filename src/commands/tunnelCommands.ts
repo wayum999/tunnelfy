@@ -16,6 +16,7 @@ import { tunnelNameError } from "../services/serviceFiles";
 import { UserCancelledError } from "../utils/errors";
 import { rememberUrlPassword } from "../utils/secrets";
 import { readLocalAddress } from "../services/localAddress";
+import { stepReached } from "../services/walkthroughProgress";
 
 // Type for DNS record QuickPick items
 type DnsRecordQuickPickItem = {
@@ -207,6 +208,7 @@ export function registerTunnelCommands(
                     }
 
                     const tunnel = await tunnelManager.createTunnel(name, managementType.value);
+                    stepReached("tunnel");
                     await tunnelProvider.refresh();
                     await Messages.showInfo(Messages.TUNNEL_CREATED(tunnel.name));
                 } catch (error) {

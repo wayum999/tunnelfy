@@ -26,6 +26,7 @@ import { ServiceGenerator } from "../../services/serviceGenerator";
 import { TokenAuditService } from "../../services/tokenAuditService";
 import { TunnelProcessRegistry } from "../../services/cloudflared/TunnelProcessRegistry";
 import { requireCloudflared } from "../../utils/cloudflaredUtils";
+import * as walkthroughProgress from "../../services/walkthroughProgress";
 import { Logger } from "../../utils/logger";
 import {
   CloudflaredFixture,
@@ -943,4 +944,150 @@ suite("Tunnel commands", () => {
       });
     }
   });
+});
+
+// stepReached is a stand-in: what is reported is recorded, and no context key is set
+suite("The Get Started steps of a profile and a permanent tunnel", () => {
+  let sandbox: sinon.SinonSandbox;
+  let window: FakeWindow;
+  let reached: sinon.SinonStub;
+  let inputBox: sinon.SinonStub;
+  let quickPick: sinon.SinonStub;
+  let listAccounts: sinon.SinonStub;
+  let createProfile: sinon.SinonStub;
+  let createTunnel: sinon.SinonStub;
+  let generateServiceFile: sinon.SinonStub;
+  let commands: Record<string, (...args: unknown[]) => Promise<unknown>>;
+
+  setup(() => {
+    sandbox = sinon.createSandbox();
+    window = fakeWindow(sandbox);
+    reached = sandbox.stub(walkthroughProgress, "stepReached");
+    commands = {};
+    sandbox.stub(vscode.commands, "registerCommand").callsFake(((id: string, handler: () => Promise<unknown>) => {
+      commands[id] = handler;
+      return { dispose: () => undefined };
+    }) as never);
+    inputBox = sandbox.stub(vscode.window, "showInputBox").resolves("8080");
+    quickPick = sandbox.stub(vscode.window, "showQuickPick").callsFake((async (items: any[]) => items[0]) as never);
+    // Cloudflare is not asked for anything
+    sandbox.stub(CloudflareApiService.prototype, "setApiKey").resolves();
+    listAccounts = sandbox
+      .stub(CloudflareApiService.prototype, "listAccounts")
+      .resolves([{ id: "account-id", name: "Made up" }] as never);
+    createProfile = sandbox.stub().resolves();
+    createTunnel = sandbox.stub().resolves({ id: "tunnel-id", name: "web" });
+    generateServiceFile = sandbox.stub();
+
+    const context = { subscriptions: [] } as unknown as vscode.ExtensionContext;
+    const profiles = { createProfile, listProfiles: () => ["web"] } as any;
+    const views = { refresh: () => undefined } as any;
+    const api = { listTunnels: async () => [{ id: "tunnel-id", name: "web", connections: [] }] } as any;
+    registerProfileCommands(context, profiles, views, views);
+    registerTunnelCommands(
+      context,
+      { createTunnel } as any,
+      api,
+      {} as any,
+      profiles,
+      views,
+      { generateServiceFile } as any,
+      createRecordingLogger().logger,
+    );
+  });
+
+  teardown(() => sandbox.restore());
+
+  const errorCount = () => window.shown.filter(({ kind }) => kind === "error").length;
+
+  test("a created profile reports the third step, once", async () => {
+    await commands["tunnelfy.createProfile"]();
+
+    assert.strictEqual(createProfile.callCount, 1);
+    assert.deepStrictEqual(reached.args, [["profile"]]);
+  });
+
+  const closedProfileBoxes: Array<[string, () => void, () => sinon.SinonStub]> = [
+    ["name box", () => inputBox.onCall(0).resolves(undefined), () => inputBox],
+    ["API key box", () => inputBox.onCall(1).resolves(undefined), () => inputBox],
+    ["account list", () => quickPick.resolves(undefined), () => quickPick],
+  ];
+  for (const [what, close, asked] of closedProfileBoxes) {
+    test(`a profile whose ${what} is closed reports nothing`, async () => {
+      close();
+
+      await commands["tunnelfy.createProfile"]();
+
+      assert.ok(asked().called, `the ${what} was never shown`);
+      assert.strictEqual(createProfile.callCount, 0);
+      assert.deepStrictEqual(reached.args, []);
+    });
+  }
+
+  const profileFailures: Array<[string, () => void]> = [
+    ["the accounts cannot be listed", () => listAccounts.rejects(new Error("made-up failure"))],
+    ["the key has no account", () => listAccounts.resolves([])],
+    ["the profile cannot be stored", () => createProfile.rejects(new Error("made-up failure"))],
+  ];
+  for (const [what, fail] of profileFailures) {
+    test(`when ${what}, no profile step is reported`, async () => {
+      fail();
+
+      await commands["tunnelfy.createProfile"]();
+
+      assert.strictEqual(errorCount(), 1);
+      assert.deepStrictEqual(reached.args, []);
+    });
+  }
+
+  test("a created permanent tunnel reports the fourth step, once", async () => {
+    await commands["tunnelfy.createTunnel"]();
+
+    assert.strictEqual(createTunnel.callCount, 1);
+    assert.deepStrictEqual(reached.args, [["tunnel"]]);
+  });
+
+  const closedTunnelBoxes: Array<[string, () => void, () => sinon.SinonStub]> = [
+    ["name box", () => inputBox.resolves(undefined), () => inputBox],
+    ["management list", () => quickPick.resolves(undefined), () => quickPick],
+  ];
+  for (const [what, close, asked] of closedTunnelBoxes) {
+    test(`a permanent tunnel whose ${what} is closed reports nothing`, async () => {
+      close();
+
+      await commands["tunnelfy.createTunnel"]();
+
+      assert.ok(asked().called, `the ${what} was never shown`);
+      assert.strictEqual(createTunnel.callCount, 0);
+      assert.deepStrictEqual(reached.args, []);
+    });
+  }
+
+  test("a permanent tunnel that cannot be created reports nothing", async () => {
+    createTunnel.rejects(new Error("made-up failure"));
+
+    await commands["tunnelfy.createTunnel"]();
+
+    assert.strictEqual(errorCount(), 1);
+    assert.deepStrictEqual(reached.args, []);
+  });
+
+  const closedServiceBoxes: Array<[string, unknown[], () => void, () => sinon.SinonStub]> = [
+    ["port box", ["tunnel-id", "web", "docker"], () => inputBox.resolves(undefined), () => inputBox],
+    ["type list", ["tunnel-id", "web"], () => quickPick.resolves(undefined), () => quickPick],
+    ["tunnel list", [], () => quickPick.resolves(undefined), () => quickPick],
+    ["port box after the tunnel list", [], () => inputBox.resolves(undefined), () => inputBox],
+    ["type list after the tunnel list", [], () => quickPick.onCall(1).resolves(undefined), () => quickPick],
+  ];
+  for (const [what, args, close, asked] of closedServiceBoxes) {
+    test(`service files whose ${what} is closed report nothing`, async () => {
+      close();
+
+      await commands["tunnelfy.generateService"](...args);
+
+      assert.ok(asked().called, `the ${what} was never shown`);
+      assert.strictEqual(generateServiceFile.callCount, 0);
+      assert.deepStrictEqual(reached.args, []);
+    });
+  }
 });

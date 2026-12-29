@@ -4,6 +4,7 @@ import { ProfileManager } from "../services/profileManager";
 import { Logger, LogComponent } from "../utils/logger";
 import { Messages } from "../utils/messages";
 import { CloudflareTunnel } from "../services/cloudflareApi/types";
+import { stepReached } from "../services/walkthroughProgress";
 
 /**
  * TunnelTreeItem - Represents a single tunnel entry in the VS Code tree view
@@ -351,7 +352,13 @@ export class TunnelTreeDataProvider
           this.pendingTunnels = undefined;
         }
       };
-      pending.then(expire, expire);
+      pending.then((tunnels) => {
+        // A list with a tunnel in it is a result the walkthrough counts
+        if (tunnels.length > 0) {
+          stepReached("tunnel");
+        }
+        expire();
+      }, expire);
     }
     return this.pendingTunnels;
   }

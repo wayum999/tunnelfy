@@ -11,6 +11,7 @@ import {
   tunnelNameError,
   writeServiceFiles,
 } from "./serviceFiles";
+import { stepReached } from "./walkthroughProgress";
 
 /**
  * Custom error class for service file generation errors
@@ -189,6 +190,8 @@ export class ServiceGenerator {
           );
           throw failedBecause("Failed to write service files", error);
         }
+        // The files are there, whatever becomes of the editor and the question below
+        stepReached("serviceFiles");
 
         // Open only the service file; the env file holds the token
         await vscode.window.showTextDocument(

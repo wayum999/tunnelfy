@@ -456,7 +456,25 @@ suite("A target address's password on screen and in extension.log (TUNNEL-114)",
   });
 });
 
-suite("An address with a slash in its password is refused (TUNNEL-114)", () => {
+// Without a scheme and "//", new URL() reads "admin:" as the scheme and finds no password to leave out
+const REFUSED_WITH_AN_AT = [
+  "admin:made-up@localhost",
+  "admin:made-up@localhost:8080",
+  "admin:made//up@localhost",
+  // The scheme and "//" have to be at the start
+  "admin:made-up@localhost/?next=http://example.com",
+  // No password in it, and refused all the same: an "@" after a "/" would let the one above through
+  "localhost:5173/@vite/client",
+];
+const STILL_ACCEPTED = [
+  "http://admin:made-up@localhost:8080",
+  " http://admin:made-up@localhost:8080",
+  "http://localhost:5173/@vite/client",
+  "localhost:8080",
+  "8080",
+];
+
+suite("Addresses the two address boxes refuse (TUNNEL-114)", () => {
   let sandbox: sinon.SinonSandbox;
   let commands: Record<string, (...args: unknown[]) => Promise<unknown>>;
   let validate: ((value: string) => unknown) | undefined;
@@ -482,30 +500,51 @@ suite("An address with a slash in its password is refused (TUNNEL-114)", () => {
 
   teardown(() => sandbox.restore());
 
-  function assertRefused(): void {
-    assert.ok(validate, "no address was asked for");
-    assert.strictEqual(validate("http://user:made/up@localhost:8080"), Messages.ADDRESS_INPUT_VALIDATION_ERROR);
-    assert.strictEqual(validate("http://user:made up@localhost:8080"), null);
-  }
-
   const context = () => ({ subscriptions: [] }) as unknown as vscode.ExtensionContext;
 
-  test("by the box for a quick tunnel", async () => {
-    registerQuickTunnelCommands(context(), {} as any);
+  const boxes: ReadonlyArray<readonly [string, () => Promise<unknown>]> = [
+    ["quick tunnel", async () => {
+      registerQuickTunnelCommands(context(), {} as any);
+      await commands["tunnelfy.createQuickTunnel"]();
+    }],
+    ["named tunnel", async () => {
+      const api = { listTunnels: async () => [{ connections: [] }] } as any;
+      registerTunnelCommands(
+        context(), {} as any, api, {} as any, {} as any, {} as any, {} as any, createRecordingLogger().logger,
+      );
+      await commands["tunnelfy.startTunnel"](new TunnelTreeItem("web", TUNNEL_ID, "stopped", "local", false));
+    }],
+  ];
 
-    await commands["tunnelfy.createQuickTunnel"]();
+  /** Asks for the address as the command does, and hands back the check of its box */
+  async function boxCheck(open: () => Promise<unknown>): Promise<(value: string) => unknown> {
+    await open();
+    assert.ok(validate, "no address was asked for");
+    return validate;
+  }
 
-    assertRefused();
-  });
+  for (const [kind, open] of boxes) {
+    test(`a slash in the password is refused by the box for a ${kind}, a space is not`, async () => {
+      const check = await boxCheck(open);
 
-  test("by the box for a named tunnel", async () => {
-    const api = { listTunnels: async () => [{ connections: [] }] } as any;
-    registerTunnelCommands(
-      context(), {} as any, api, {} as any, {} as any, {} as any, {} as any, createRecordingLogger().logger,
-    );
+      assert.strictEqual(check("http://user:made/up@localhost:8080"), Messages.ADDRESS_INPUT_VALIDATION_ERROR);
+      assert.strictEqual(check("http://user:made up@localhost:8080"), null);
+    });
 
-    await commands["tunnelfy.startTunnel"](new TunnelTreeItem("web", TUNNEL_ID, "stopped", "local", false));
+    test(`an @ without a scheme and // before it is refused by the box for a ${kind}`, async () => {
+      const check = await boxCheck(open);
 
-    assertRefused();
-  });
+      for (const address of REFUSED_WITH_AN_AT) {
+        assert.strictEqual(check(address), Messages.ADDRESS_INPUT_VALIDATION_ERROR, `"${address}"`);
+      }
+    });
+
+    test(`an @ after a scheme and //, or an address without one, is accepted by the box for a ${kind}`, async () => {
+      const check = await boxCheck(open);
+
+      for (const address of STILL_ACCEPTED) {
+        assert.strictEqual(check(address), null, `"${address}"`);
+      }
+    });
+  }
 });

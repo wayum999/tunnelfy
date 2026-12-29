@@ -9,6 +9,16 @@
 
 const URL_PASSWORD = /\/\/[^\s\/]*@/g;
 
+const SCHEME_AND_SLASHES = /^ *[a-z][a-z0-9+.-]*:\/\//i;
+
+/**
+ * True for a typed address whose password could not be left out: without a scheme and "//" before
+ * it, "user:password@host" is read with the user name as the scheme, and no password is found.
+ */
+export function hasAtWithoutScheme(address: string): boolean {
+  return address.includes("@") && !SCHEME_AND_SLASHES.test(address);
+}
+
 /** What removes the user name and password of one address, and the longest text it can remove */
 export interface AddressSecret {
   readonly pattern: RegExp;

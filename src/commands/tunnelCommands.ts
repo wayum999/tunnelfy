@@ -14,6 +14,7 @@ import { checkAndPromptCloudflared } from "../utils/cloudflaredUtils";
 import { ServiceGenerator, ServiceType } from "../services/serviceGenerator";
 import { tunnelNameError } from "../services/serviceFiles";
 import { UserCancelledError } from "../utils/errors";
+import { hasAtWithoutScheme } from "../utils/secrets";
 
 // Type for DNS record QuickPick items
 type DnsRecordQuickPickItem = {
@@ -342,6 +343,9 @@ export function registerTunnelCommands(
             placeHolder: "http://localhost:8080",
             ignoreFocusOut: true,
             validateInput: (value) => {
+              if (hasAtWithoutScheme(value)) {
+                return Messages.ADDRESS_INPUT_VALIDATION_ERROR;
+              }
               // First try to parse as URL
               try {
                 new URL(value);

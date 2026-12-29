@@ -145,11 +145,23 @@ suite("The box for a port or address (TUNNEL-101)", () => {
       assert.deepStrictEqual(listed(box), FOUND_LISTED, typed);
       // The first place is taken by nothing that shows, so the ports stand where they always do
       assert.strictEqual(box.items[0].kind, vscode.QuickPickItemKind.Separator, typed);
+      // A separator with a label is a line on the screen
+      assert.deepStrictEqual(box.items.filter(({ kind, label }) => kind && label), [], typed);
     }
     box.activeItems = [entry(box, "3000")];
     box.enter();
     await tick();
     assert.deepStrictEqual(answers, [3000]);
+  });
+
+  test("text that only filters leaves the highlight to VS Code, and Enter takes it", async () => {
+    await searchFinds();
+
+    box.type("pyth");
+    box.enter();
+    await tick();
+
+    assert.deepStrictEqual(answers, [8080]);
   });
 
   test("an empty box with no port listed has no line, and Enter creates nothing", async () => {
@@ -278,6 +290,50 @@ suite("The box for a port or address (TUNNEL-101)", () => {
 
     await searchFinds();
     box.enterAt(highlighted);
+    await tick();
+
+    assert.deepStrictEqual(answers, []);
+    assert.ok(!box.disposed);
+  });
+
+  test("no text and no number of ports gives a port a place that an older list gave to one", async () => {
+    const texts = ["80", "", "node", "8080", "x", "", "node", "", "http://127.0.0.1:8080"];
+    // As typed key by key, with every text emptied, or replaced by the next one at once
+    const typed = texts.flatMap((text) => [...text].map((_key, at) => text.slice(0, at + 1)).concat(text));
+
+    for (const count of [1, 2, 4, 40]) {
+      const found = Array.from({ length: count }, (_, i) => ({ port: 8080 + i, program: "node" }));
+      const taken: unknown[] = [];
+      void pickAddress(Promise.resolve(found)).then((answer) => taken.push(answer));
+      const many = boxes[boxes.length - 1];
+      await tick();
+      const older = new Set<number>();
+
+      for (const text of typed) {
+        found.forEach(({ port }) => older.add(many.items.findIndex(({ value }, at) => at > 0 && value === port)));
+        many.type(text);
+        older.forEach((place) => many.enterAt(place));
+        await tick();
+        assert.deepStrictEqual(taken, [], `${count} ports, "${text}"`);
+      }
+      assert.ok(!older.has(-1), "a port was not listed");
+      many.hide();
+    }
+  });
+
+  test("Enter while the window has no entry yet takes the text", async () => {
+    box.type("9000");
+    // The list for the text has not arrived
+    box.enterAt(-1);
+    await tick();
+
+    assert.deepStrictEqual(answers, [9000]);
+  });
+
+  test("Enter in an empty box as the search ends takes none of the ports that arrive", async () => {
+    await searchFinds();
+    // The window still has the empty list
+    box.enterAt(-1);
     await tick();
 
     assert.deepStrictEqual(answers, []);

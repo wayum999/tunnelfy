@@ -78,12 +78,12 @@ export class FakeQuickPick {
   /**
    * VS Code's window names a picked entry by its position alone, and the position is looked up in
    * the newest list. With a position taken from an earlier list, this is Enter pressed before the
-   * window had the newest one. With no entry there, the selection stays what it was.
+   * window had the newest one. With no entry highlighted (-1) the window names none, and the
+   * selection stays what it was; a position the newest list does not have picks nothing.
    */
   enterAt(position: number): void {
-    const item = this.listed[position];
-    if (item) {
-      this.selectedItems = [item];
+    if (position >= 0) {
+      this.selectedItems = this.listed.slice(position, position + 1);
     }
     this.listeners.accept.forEach((listener) => listener());
   }

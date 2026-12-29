@@ -2,17 +2,17 @@
 
 All notable changes to the "tunnelfy" extension will be documented in this file.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-29
 
 - NEW: A walkthrough, "Get started with Tunnelfy", goes from a quick tunnel, which needs no Cloudflare account, to a profile, a permanent tunnel and service files. Open it with the "Get started" link in the empty Profiles or Quick Tunnels view, or with "Welcome: Open Walkthrough" in the Command Palette.
-- UPDATED: Three messages now say what to do next: no quick tunnel to open or show as a QR code, no active profile, and no tunnel to generate a service for.
-- UPDATED: The README and the walkthrough now name `Zone: Zone: Read`, which Cloudflare lists as the permission for reading your domains; a token that already works with Start Tunnel needs no change.
 - NEW: When you create a quick tunnel, Tunnelfy suggests the ports that local servers listen on. You can still type any port or address.
 - NEW: Open a quick tunnel in your browser, or show it as a QR code for your phone, from the message, the tunnel's row or the Command Palette.
+- UPDATED: Three messages now say what to do next: no quick tunnel to open or show as a QR code, no active profile, and no tunnel to generate a service for.
+- UPDATED: The README and the walkthrough now name `Zone: Zone: Read`, which Cloudflare lists as the permission for reading your domains; a token that already works with Start Tunnel needs no change.
 - UPDATED: A quick tunnel's address is now copied to your clipboard when the tunnel is connected, replacing what was there. A tunnel token that Tunnelfy copied and has not cleared yet is not overwritten.
 - UPDATED: The message that a quick tunnel is running now comes when it is connected, not as soon as it has an address. After 30 seconds without a connection it says that the address may not work yet.
 - FIXED: A typed address such as `127.0.0.1:8080` now serves port 8080. Before, only the digits at the start of it were read. A host and port without `http://` get it added, and other text that is not a port or an address is now refused, for quick and permanent tunnels.
-- FIXED: Tunnelfy now starts and keeps writing to the Output panel when its log file or log folder cannot be created or opened.
+- FIXED: Tunnelfy now starts and keeps writing to the Output panel when its own log file, `extension.log`, or the folder of that file cannot be created or opened.
 
 ## [0.3.0] - 2026-12-29
 

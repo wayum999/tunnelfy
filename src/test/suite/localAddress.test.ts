@@ -122,6 +122,10 @@ suite("Typed addresses with an @ after the host part (TUNNEL-117)", () => {
     ]);
   });
 
+  test("a password that ends with ?, # or a backslash is refused", () => {
+    assertRefused(["http://user:12?@localhost", "http://user:12#@localhost", "http://user:12\\@localhost"]);
+  });
+
   test("a user name behind more slashes than two is refused", () => {
     assertRefused([
       "tcp:////user:made-up@localhost:22",

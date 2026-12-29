@@ -253,6 +253,7 @@ suite("TunnelConfig Test Suite", () => {
       ["http://a:made-up@localhost:5173/@vite/client", "http://[redacted]@localhost:5173/@vite/client"],
       ["http://user:12/34@localhost", "http://[redacted]@localhost"],
       ["http://user:12#34@localhost", "http://[redacted]@localhost"],
+      ["http://user:12/3@4@localhost", "http://[redacted]@localhost"],
       ["http://user:12\\34@localhost", "http://[redacted]@localhost"],
       ["http://user:/made-up@localhost:8080", "http://[redacted]@localhost:8080"],
       ["tcp://user:?made/up@localhost:22", "tcp://[redacted]@localhost:22"],
@@ -271,6 +272,42 @@ suite("TunnelConfig Test Suite", () => {
       stored.map(([service], index) => [service, servicesIn(`old-${index}`)[0]]),
       stored.map(([service, left]) => [service, left]),
     );
+  });
+
+  test("constructing TunnelConfig removes a token and every password from one file", () => {
+    const file = path.join(configDir, "both.json");
+    const { credentials, ...rest } = sampleConfig;
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        ...rest,
+        credentials: { ...credentials, tunnelSecret: "made-up-token" },
+        ingress: [
+          { hostname: "a.example.com", service: "http://admin:made-up-first@localhost:8080" },
+          { hostname: "b.example.com", service: "http://admin:made-up-second@localhost:8081" },
+        ],
+      }),
+    );
+
+    new TunnelConfig(mockContext, mockLogger, testWorkspaceDir);
+
+    assert.ok(!fs.readFileSync(file, "utf8").includes("made-up"), fs.readFileSync(file, "utf8"));
+    assert.deepStrictEqual(servicesIn("both"), ["http://[redacted]@localhost:8080", "http://[redacted]@localhost:8081"]);
+  });
+
+  test("a rule or a list of rules that is damaged does not stop the clean-up of its file", () => {
+    const damaged = { "no-rule": [null, { service: "http://admin:made-up@localhost" }], "no-list": "damaged" };
+    for (const [name, ingress] of Object.entries(damaged)) {
+      const credentials = { accountTag: "test-tag", tunnelSecret: "made-up-token" };
+      fs.writeFileSync(path.join(configDir, `${name}.json`), JSON.stringify({ ...sampleConfig, credentials, ingress }));
+    }
+
+    new TunnelConfig(mockContext, mockLogger, testWorkspaceDir);
+
+    for (const name of Object.keys(damaged)) {
+      const text = fs.readFileSync(path.join(configDir, `${name}.json`), "utf8");
+      assert.ok(!text.includes("made-up"), text);
+    }
   });
 
   test("constructing TunnelConfig does not rewrite a file without a password", () => {

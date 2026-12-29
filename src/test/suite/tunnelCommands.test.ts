@@ -867,6 +867,13 @@ suite("Tunnel commands", () => {
       fs.rmSync(folder, { recursive: true, force: true });
     });
 
+    /** Every byte that is on disk for the tunnels, config files and logs alike */
+    function onDisk(): string {
+      const names = fs.readdirSync(folder, { recursive: true }) as string[];
+      const files = names.map((name) => path.join(folder, name)).filter((file) => fs.statSync(file).isFile());
+      return files.map((file) => fs.readFileSync(file, "utf8")).join("\n");
+    }
+
     /** The services in the configuration files written for named tunnels */
     function savedServices(): string[] {
       const files = fs.readdirSync(folder, { recursive: true }) as string[];
@@ -931,6 +938,25 @@ suite("Tunnel commands", () => {
       assert.ok(window.texts.some((shown) => shown.includes(`(target: ${clean})`)), JSON.stringify(window.texts));
       assert.ok(!window.texts.join("\n").includes("made up"), JSON.stringify(window.texts));
       assert.strictEqual((await manager.stopTunnel("tunnel-id")).outcome, "stopped");
+      assert.ok(!onDisk().includes("made up"), onDisk());
+    });
+
+    test("a quick tunnel's password reaches cloudflared, not the screen or the disk (TUNNEL-117)", async () => {
+      typed = "http://user:made up quick@localhost:8080";
+      const clean = "http://[redacted]@localhost:8080";
+
+      const pending = commands["tunnelfy.createQuickTunnel"]();
+      for (let i = 0; i < 500 && spawn.children.length === 0; i++) {
+        await wait(10);
+      }
+      await wait(5);
+      spawn.children[0].write("INF |  https://alpha-bravo.trycloudflare.com  |\n", "stderr");
+      await pending;
+
+      assert.deepStrictEqual(spawn.children[0].args, ["tunnel", "--no-autoupdate", "--url", typed]);
+      assert.deepStrictEqual(manager.listOwnedTunnels().map((tunnel) => tunnel.target), [clean]);
+      assert.ok(window.texts.length > 0 && !window.texts.join("\n").includes("made up"), JSON.stringify(window.texts));
+      assert.ok(!onDisk().includes("made up"), onDisk());
     });
 
     const refused = [

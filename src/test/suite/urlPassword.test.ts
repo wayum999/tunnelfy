@@ -144,6 +144,16 @@ suite("A target address's password in a tunnel's own log (TUNNEL-114)", () => {
       checks.push(check);
       return check;
     };
+    // A check looks at the size of the file, which on a busy machine lags behind what was appended
+    const writtenOut = () =>
+      new Promise<unknown>((resolve) => {
+        const stream: fs.WriteStream | undefined = (small as any).activeStreams.get(TUNNEL_ID);
+        if (stream && !stream.writableEnded) {
+          stream.write("", resolve);
+        } else {
+          setImmediate(resolve);
+        }
+      });
     small.protectOutput(TUNNEL_ID, address);
 
     for (let i = 0; i < 120; i++) {
@@ -151,7 +161,7 @@ suite("A target address's password in a tunnel's own log (TUNNEL-114)", () => {
       const cut = line.indexOf("up-four");
       small.appendOutput(TUNNEL_ID, line.slice(0, cut));
       if (i % 10 === 0) {
-        await new Promise((resolve) => setImmediate(resolve));
+        await writtenOut();
       }
       small.appendOutput(TUNNEL_ID, line.slice(cut));
     }
@@ -190,21 +200,23 @@ suite("A target address's password in a tunnel's own log (TUNNEL-114)", () => {
 
   test("a line that never ends is not held in memory, and the password in it is still left out", async function () {
     this.timeout(20000);
-    const address = "http://user:made up seven@localhost";
+    const address = "http://user:made up\u00a0\u00a0\u00a0seven@localhost";
+    // The longest form it is printed in
+    const printed = address.replace(/\u00a0/g, "\\u00a0");
     const padding = "x".repeat(70 * 1024);
     const held = () => [...(tunnelLogger as any).held.values()].join("").length;
 
     // The long line is cut off at every place inside the address
-    for (let cut = 1; cut < address.length; cut++) {
+    for (let cut = 1; cut < printed.length; cut++) {
       tunnelLogger.protectOutput(TUNNEL_ID, address);
-      append(padding + address.slice(0, cut));
+      append(padding + printed.slice(0, cut));
       assert.ok(held() < 200, `${held()} characters held`);
-      append(address.slice(cut));
+      append(printed.slice(cut));
       append("\n");
     }
 
     const expected = `${padding}http://[redacted]@localhost\n`;
-    assert.strictEqual(await written(), expected.repeat(address.length - 1));
+    assert.strictEqual(await written(), expected.repeat(printed.length - 1));
   });
 
   test("it is left out in every form it may be printed in", async () => {
@@ -229,14 +241,20 @@ suite("A target address's password in a tunnel's own log (TUNNEL-114)", () => {
   for (const [name, character, escape] of [
     ["a non-breaking space", "\u00a0", "\\u00a0"],
     ["a tab", "\t", "\\t"],
+    ["a control character", "\u0001", "\\x01"],
+    ["an invisible character above U+FFFF", "\u{e0001}", "\\U000e0001"],
   ] as const) {
     test(`it is left out where ${name} in it is printed as an escape (TUNNEL-117)`, async () => {
       const address = `http://user:made${character}up-escaped@localhost:8080`;
       tunnelLogger.protectOutput(TUNNEL_ID, address);
 
-      append(refused(address.replace(character, escape)));
+      const output = refused(address.replace(character, escape));
+      for (let cut = 1; cut < output.length; cut++) {
+        append(output.slice(0, cut));
+        append(output.slice(cut));
+      }
 
-      assert.strictEqual(await written(), refused("http://[redacted]@localhost:8080"));
+      assert.strictEqual(await written(), refused("http://[redacted]@localhost:8080").repeat(output.length - 1));
     });
   }
 

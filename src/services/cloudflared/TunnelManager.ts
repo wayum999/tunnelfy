@@ -134,6 +134,68 @@ function cloudflaredError(output: string): string {
   return (reported.length ? reported.join("\n") : output).trim();
 }
 
+/** How the wait for a quick tunnel's connection to Cloudflare ended */
+export type QuickTunnelConnection = "connected" | "timeout" | "stopped" | "exited";
+
+/** A quick tunnel whose address is known */
+export interface QuickTunnelResult {
+  tunnelId: string;
+  url: string;
+  tunnelUrl: string;
+  name?: string;
+  /** Never rejects */
+  connected: Promise<QuickTunnelConnection>;
+}
+
+/**
+ * What cloudflared logs, at information level, once a connection to Cloudflare stands. The search
+ * is case-sensitive, so "Unregistered tunnel connection" is not taken for it.
+ */
+const CONNECTED_LINE = "Registered tunnel connection";
+
+/** The wait for one quick tunnel's connection, which ends once */
+class ConnectionWait {
+  readonly ended: Promise<QuickTunnelConnection>;
+  private resolve!: (how: QuickTunnelConnection) => void;
+  private over = false;
+  private timer: NodeJS.Timeout | undefined;
+  /** The end of each stream's output so far, where the start of a split line may be */
+  private readonly tails = { stdout: "", stderr: "" };
+
+  constructor() {
+    this.ended = new Promise((resolve) => {
+      this.resolve = resolve;
+    });
+  }
+
+  read(chunk: string, source: "stdout" | "stderr"): void {
+    if (this.over) {
+      return;
+    }
+    const text = this.tails[source] + chunk;
+    if (text.includes(CONNECTED_LINE)) {
+      this.end("connected");
+    } else {
+      this.tails[source] = text.slice(1 - CONNECTED_LINE.length);
+    }
+  }
+
+  /** Ends the wait as "timeout" if nothing else has ended it by then */
+  limit(timeoutMs: number): void {
+    if (!this.over) {
+      this.timer = setTimeout(() => this.end("timeout"), timeoutMs);
+    }
+  }
+
+  end(how: QuickTunnelConnection): void {
+    if (!this.over) {
+      this.over = true;
+      clearTimeout(this.timer);
+      this.resolve(how);
+    }
+  }
+}
+
 /** Types of events that can be emitted by the tunnel manager */
 export type TunnelEventType = "start" | "stop" | "error" | "status";
 
@@ -166,6 +228,9 @@ export class TunnelManager {
   private readonly tunnelConfig: TunnelConfig;
   private readonly registry: TunnelProcessRegistry;
   private readonly quickTunnelUrlTimeoutMs: number;
+  private readonly quickTunnelConnectTimeoutMs: number;
+  /** The quick tunnels whose connection is still awaited, by tunnel id */
+  private readonly connectionWaits = new Map<string, ConnectionWait>();
   /** Quick tunnels announced as running in this session: tunnel id -> URL and name */
   private readonly announcedQuickTunnels = new Map<string, { tunnelUrl: string; name?: string }>();
   /** Last millisecond used in a quick tunnel id, so two attempts never share an id */
@@ -180,6 +245,8 @@ export class TunnelManager {
     registry?: TunnelProcessRegistry,
     options: {
       quickTunnelUrlTimeoutMs?: number;
+      /** The longest wait for the connection once the address is known */
+      quickTunnelConnectTimeoutMs?: number;
       /** The cloudflared to run, asked for at each start; without it nothing can be started */
       locate?: () => Promise<string>;
     } = {},
@@ -200,6 +267,7 @@ export class TunnelManager {
       new TunnelProcessRegistry({ memento: context.globalState, logger });
     // Longer than cloudflared's own 15 second request limit, so that it gives up first and says why
     this.quickTunnelUrlTimeoutMs = options.quickTunnelUrlTimeoutMs ?? 20000;
+    this.quickTunnelConnectTimeoutMs = options.quickTunnelConnectTimeoutMs ?? 30000;
     this.registrySubscription = this.registry.onDidChange((event) =>
       this.onRegistryEvent(event),
     );
@@ -207,8 +275,13 @@ export class TunnelManager {
 
   /** Drops the registry listener and the tunnel event emitter; running tunnels are untouched */
   dispose(): void {
+    this.endConnectionWaits("stopped");
     this.registrySubscription.dispose();
     this._onTunnelEvent.dispose();
+  }
+
+  private endConnectionWaits(how: QuickTunnelConnection): void {
+    this.connectionWaits.forEach((wait) => wait.end(how));
   }
 
   private onRegistryEvent(event: RegistryEvent): void {
@@ -222,6 +295,8 @@ export class TunnelManager {
         this._onTunnelEvent.fire({ type: "start", tunnelId, message: event.message });
         return;
       case "stop":
+        // Already ended as "stopped" if Tunnelfy was asked to stop it
+        this.connectionWaits.get(tunnelId)?.end("exited");
         this.announcedQuickTunnels.delete(tunnelId);
         void this.tunnelLogger
           .logTunnelEvent(tunnelId, "stopped", { preserveFocus: true })
@@ -472,6 +547,7 @@ export class TunnelManager {
    * Called during extension deactivation
    */
   async stopAllOwned(timeoutMs: number = DEFAULT_STOP_TIMEOUT_MS): Promise<StopResult[]> {
+    this.endConnectionWaits("stopped");
     return this.registry.stopAll(timeoutMs);
   }
 
@@ -630,20 +706,23 @@ export class TunnelManager {
    * Creates a quick tunnel for temporary use
    * @param portOrUrl Local port number or full URL to tunnel (e.g., "http://localhost:8080" or "http://127.0.0.1:3000")
    * @param name Optional name for the tunnel
-   * @returns Object containing local and tunnel URLs and the tunnel id
+   * @returns Object containing local and tunnel URLs and the tunnel id, as soon as the URL is
+   * known; its `connected` tells when the URL can work
    * @throws Error if quick tunnel creation fails; the attempt's own child is stopped first.
    * It is an ExplainedStartError when an error message has already been shown
    */
   async createQuickTunnel(
     portOrUrl: number | string,
     name?: string,
-  ): Promise<{ tunnelId: string; url: string; tunnelUrl: string; name?: string } | null> {
+  ): Promise<QuickTunnelResult | null> {
     // This attempt's id; failure cleanup targets it and nothing else
     let attemptId: string | undefined;
     let settled = false;
     let timeout: NodeJS.Timeout | undefined;
     let interval: NodeJS.Timeout | undefined;
     let failureMessage: { message: string; detail?: string } | string | undefined;
+    // Watched from the start: the line can arrive before the address is read
+    const connection = new ConnectionWait();
     const settle = (): boolean => {
       if (settled) {
         return false;
@@ -779,6 +858,9 @@ export class TunnelManager {
         );
       };
 
+      this.connectionWaits.set(quickTunnelId, connection);
+      void connection.ended.then(() => this.connectionWaits.delete(quickTunnelId));
+
       const owned = await this.registry.start({
         tunnelId: quickTunnelId,
         kind: "quick",
@@ -787,6 +869,7 @@ export class TunnelManager {
         args,
         onOutput: (chunk, source) => {
           this.tunnelLogger.appendOutput(quickTunnelId, chunk, source);
+          connection.read(chunk, source);
           // After the attempt settles, output is only logged: a late URL announces nothing
           if (settled) {
             return;
@@ -836,16 +919,25 @@ export class TunnelManager {
         tunnelId: quickTunnelId,
         message: `Quick tunnel${name ? ` "${name}"` : ""} started for ${targetUrl}`,
       });
-      Messages.showInfo(Messages.QUICK_TUNNEL_RUNNING(tunnelUrl, name));
+      connection.limit(this.quickTunnelConnectTimeoutMs);
+      // Shown once the address can work, without holding up the caller
+      void connection.ended.then((how) => {
+        if (how === "connected" || how === "timeout") {
+          Messages.showInfo(Messages.QUICK_TUNNEL_RUNNING(tunnelUrl, name));
+        }
+      });
 
       return {
         tunnelId: quickTunnelId,
         url: targetUrl,
         tunnelUrl,
-        name
+        name,
+        connected: connection.ended,
       };
     } catch (error) {
       settle();
+      // Nobody is given this wait, so it ends here and its entry is dropped
+      connection.end("exited");
       // Stop this attempt's own child before the error reaches the user, so the port is not left public
       if (attemptId) {
         const stopped = await this.registry.stop(attemptId);
@@ -874,6 +966,8 @@ export class TunnelManager {
     if (!this.registry.list("quick").some((record) => record.tunnelId === tunnelId)) {
       return { tunnelId, outcome: "not-owned" };
     }
+    // Before the process goes, so that its exit is not taken for one of its own
+    this.connectionWaits.get(tunnelId)?.end("stopped");
     return this.registry.stop(tunnelId);
   }
 

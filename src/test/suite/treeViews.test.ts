@@ -187,6 +187,7 @@ suite("TreeView Components Test Suite", () => {
         url: `http://localhost:${port}`,
         tunnelUrl: `https://test-${port}.trycloudflare.com`,
         name,
+        connected: Promise.resolve("connected" as const),
       };
       quickTunnels.push(quickTunnel);
 

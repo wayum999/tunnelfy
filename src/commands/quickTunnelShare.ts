@@ -1,4 +1,4 @@
-/** What a quick tunnel is given once it has an address: the ready message and the copy */
+/** What a quick tunnel is given once it has an address: the ready message, the copy and Open */
 import * as vscode from "vscode";
 import type { QuickTunnelResult, TunnelManager } from "../services/cloudflared";
 import { isTokenOnClipboard } from "../utils/clipboard";
@@ -39,12 +39,37 @@ const AFTER_COPY: Record<NotCopied | "copied", string> = {
 };
 
 /**
+ * Opens a quick tunnel's address in the browser. Nothing is opened for a tunnel that has stopped,
+ * which an old message, row or list can still name.
+ */
+export async function openQuickTunnel(
+  tunnels: Pick<TunnelManager, "getQuickTunnels">,
+  tunnelId: string,
+): Promise<void> {
+  const tunnel = (await tunnels.getQuickTunnels()).find((listed) => listed.tunnelId === tunnelId);
+  if (!tunnel) {
+    await Messages.showInfo(Messages.QUICK_TUNNEL_GONE);
+    return;
+  }
+  let opened = false;
+  try {
+    opened = await vscode.env.openExternal(vscode.Uri.parse(tunnel.tunnelUrl));
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    Logger.getInstance().warn(LogComponent.COMMAND, `The browser was not opened: ${reason}`);
+  }
+  if (!opened) {
+    await Messages.showInfo(Messages.QUICK_TUNNEL_NOT_OPENED(tunnel.tunnelUrl));
+  }
+}
+
+/**
  * Says once how the start of a new quick tunnel ended: waits for the connection, copies the
  * address and shows the ready message, or says that the tunnel ended first. A tunnel that
  * Tunnelfy was asked to stop gets neither, and the clipboard is left alone.
  */
 export async function announceQuickTunnel(
-  tunnels: Pick<TunnelManager, "quickTunnelState">,
+  tunnels: Pick<TunnelManager, "quickTunnelState" | "getQuickTunnels">,
   result: QuickTunnelResult,
 ): Promise<void> {
   const { tunnelId, tunnelUrl, name } = result;
@@ -68,5 +93,8 @@ export async function announceQuickTunnel(
     how === "connected"
       ? Messages.QUICK_TUNNEL_RUNNING(tunnelUrl, name)
       : Messages.QUICK_TUNNEL_NOT_CONNECTED(tunnelUrl, name);
-  await Messages.showInfo(`${running} ${AFTER_COPY[outcome]}`);
+  const chosen = await Messages.showInfo(`${running} ${AFTER_COPY[outcome]}`, Messages.QUICK_TUNNEL_OPEN_ACTION);
+  if (chosen === Messages.QUICK_TUNNEL_OPEN_ACTION) {
+    await openQuickTunnel(tunnels, tunnelId);
+  }
 }

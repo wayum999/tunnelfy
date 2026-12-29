@@ -215,9 +215,14 @@
           "group": "inline@1"
         },
         {
-          "command": "tunnelfy.stopQuickTunnel",
+          "command": "tunnelfy.openQuickTunnel",
           "when": "view == tunnelfy-quick-tunnels && viewItem == quickTunnel",
           "group": "inline@2"
+        },
+        {
+          "command": "tunnelfy.stopQuickTunnel",
+          "when": "view == tunnelfy-quick-tunnels && viewItem == quickTunnel",
+          "group": "inline@4"
         }
       ]
     },
@@ -305,6 +310,13 @@
         "category": "Tunnelfy",
         "icon": "$(copy)",
         "description": "Copy the quick tunnel URL to clipboard"
+      },
+      {
+        "command": "tunnelfy.openQuickTunnel",
+        "title": "Open Quick Tunnel in Browser",
+        "category": "Tunnelfy",
+        "icon": "$(link-external)",
+        "description": "Open a quick tunnel's address in the browser"
       },
       {
         "command": "tunnelfy.refreshTunnels",

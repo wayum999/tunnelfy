@@ -185,6 +185,7 @@ suite("Tunnelfy Extension Test Suite", () => {
       "tunnelfy.createQuickTunnel",
       "tunnelfy.stopQuickTunnel",
       "tunnelfy.copyQuickTunnelUrl",
+      "tunnelfy.openQuickTunnel",
       "tunnelfy.refreshProfiles",
       "tunnelfy.refreshQuickTunnels",
     ];

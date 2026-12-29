@@ -4,6 +4,7 @@ import * as sinon from "sinon";
 import * as cloudflaredUtils from "../../utils/cloudflaredUtils";
 import { registerQuickTunnelCommands } from "../../commands/quickTunnelCommands";
 import { announceQuickTunnel } from "../../commands/quickTunnelShare";
+import { QuickTunnelTreeItem } from "../../views/quickTunnelTreeView";
 import { QuickTunnelConnection, QuickTunnelResult, TunnelManager } from "../../services/cloudflared";
 import { TunnelProcessRegistry } from "../../services/cloudflared/TunnelProcessRegistry";
 import { CLIPBOARD_TIMEOUT_MS, copyTokenToClipboard } from "../../utils/clipboard";
@@ -11,7 +12,7 @@ import { Logger } from "../../utils/logger";
 import { Messages } from "../../utils/messages";
 import { createFakeKill, createFakeSpawn, createRecordingLogger, FakeSpawn, tick, wait } from "./fakeProcess";
 import { typeInAddressBox } from "./fakeQuickPick";
-import { TestMemento } from "./testUtils";
+import { TestMemento, waitForExtensionActivation } from "./testUtils";
 
 // The clipboard, the messages and cloudflared are all stand-ins: nothing of this machine is changed
 
@@ -66,7 +67,13 @@ function started(
   return { tunnelId: "quick-8080-1", url, tunnelUrl: URL_A, name, connected: Promise.resolve(connected) };
 }
 
-const tunnels = (state: "running" | "stopped" | "exited") => ({ quickTunnelState: () => state });
+const LISTED = { tunnelId: "quick-8080-1", port: 8080, url: "http://localhost:8080", tunnelUrl: URL_A };
+
+/** The manager as the announcement sees it, with one tunnel in the given state */
+const tunnels = (state: "running" | "stopped" | "exited") => ({
+  quickTunnelState: () => state,
+  getQuickTunnels: async () => (state === "running" ? [LISTED] : []),
+});
 
 suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
   let sandbox: sinon.SinonSandbox;
@@ -148,7 +155,7 @@ suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
       return desktop.clipboard.text;
     };
 
-    await announceQuickTunnel({ quickTunnelState: () => state }, started("connected"));
+    await announceQuickTunnel({ ...tunnels("running"), quickTunnelState: () => state }, started("connected"));
 
     assert.deepStrictEqual([desktop.errors, desktop.clipboard.written], [[ENDED_EARLY], []]);
     await tokens.clear();
@@ -321,7 +328,7 @@ suite("Announcing a tunnel of the create command (TUNNEL-101)", () => {
     }) as never);
     registerQuickTunnelCommands({ subscriptions: [] } as unknown as vscode.ExtensionContext, {
       addQuickTunnel: async () => started(connected),
-      tunnelManager: { listOwnedTunnels: () => [], quickTunnelState: () => "running" },
+      tunnelManager: { ...tunnels("running"), listOwnedTunnels: () => [] },
     } as any);
     return create;
   }
@@ -444,4 +451,238 @@ suite("One message for each start of a quick tunnel (TUNNEL-101)", () => {
       assert.deepStrictEqual(desktop.clipboard.written, []);
     });
   }
+});
+
+const URL_B = "https://charlie-delta.trycloudflare.com";
+const GONE = "That quick tunnel has stopped, so its address no longer works.";
+
+suite("Open a quick tunnel in the browser (TUNNEL-101)", () => {
+  const SECOND = {
+    tunnelId: "quick-3000-2",
+    port: 3000,
+    url: "http://admin:made-up-password@localhost:3000",
+    tunnelUrl: URL_B,
+    name: "web",
+  };
+  let sandbox: sinon.SinonSandbox;
+  let desktop: ReturnType<typeof fakeDesktop>;
+  let listed: Array<typeof LISTED & { name?: string }>;
+  let opened: string[];
+  let openExternal: sinon.SinonStub;
+  let pick: sinon.SinonStub;
+  let commands: Record<string, (item?: QuickTunnelTreeItem) => Promise<unknown>>;
+  let stopped: string[];
+
+  const row = (tunnel: typeof LISTED & { name?: string }) =>
+    new QuickTunnelTreeItem(tunnel.tunnelId, tunnel.port, "running", tunnel.url, tunnel.tunnelUrl, tunnel.name);
+  const manager = {
+    getQuickTunnels: async () => listed,
+    listOwnedTunnels: () => [],
+    quickTunnelState: () => "running" as const,
+  };
+
+  setup(() => {
+    sandbox = sinon.createSandbox();
+    desktop = fakeDesktop(sandbox);
+    listed = [LISTED];
+    opened = [];
+    stopped = [];
+    openExternal = sandbox.stub(vscode.env, "openExternal").callsFake(async (uri: vscode.Uri) => {
+      opened.push(uri.toString());
+      return true;
+    });
+    pick = sandbox.stub(vscode.window, "showQuickPick").resolves(undefined);
+    commands = {};
+    sandbox.stub(vscode.commands, "registerCommand").callsFake(((id: string, handler: () => Promise<unknown>) => {
+      commands[id] = handler;
+      return { dispose: () => undefined };
+    }) as never);
+    registerQuickTunnelCommands({ subscriptions: [] } as unknown as vscode.ExtensionContext, {
+      getChildren: async () => listed.map(row),
+      removeQuickTunnel: async (tunnelId: string) => {
+        stopped.push(tunnelId);
+        return { tunnelId, outcome: "stopped" };
+      },
+      tunnelManager: manager,
+    } as never);
+  });
+
+  teardown(() => sandbox.restore());
+
+  const open = (item?: QuickTunnelTreeItem) => commands["tunnelfy.openQuickTunnel"](item);
+
+  test("from a row, that row's address is opened and nothing is asked", async () => {
+    listed = [LISTED, SECOND];
+
+    await open(row(SECOND));
+
+    assert.deepStrictEqual(opened, [`${URL_B}/`]);
+    assert.strictEqual(pick.callCount, 0);
+    assert.deepStrictEqual(desktop.said(), []);
+    assert.deepStrictEqual(desktop.clipboard.written, []);
+  });
+
+  test("from the palette with no tunnel, it says so", async () => {
+    listed = [];
+
+    await open();
+
+    assert.deepStrictEqual(desktop.said(), ["No quick tunnel is running."]);
+    assert.deepStrictEqual([opened, pick.callCount], [[], 0]);
+  });
+
+  test("from the palette with one tunnel, that one is opened without asking", async () => {
+    await open();
+
+    assert.deepStrictEqual(opened, [`${URL_A}/`]);
+    assert.strictEqual(pick.callCount, 0);
+  });
+
+  test("from the palette with several, the one picked from the list is opened", async () => {
+    listed = [LISTED, SECOND];
+    pick.callsFake(async (items: unknown[]) => items[1]);
+
+    await open();
+
+    assert.deepStrictEqual(opened, [`${URL_B}/`]);
+    const [items, options] = pick.firstCall.args;
+    assert.strictEqual(options.placeHolder, "Select a quick tunnel to open");
+    assert.deepStrictEqual(
+      items.map((item: vscode.QuickPickItem) => [item.label, item.description, item.detail]),
+      [
+        ["Quick Tunnel on port 8080", "Port: 8080", URL_A],
+        ["web", "Port: 3000", URL_B],
+      ],
+    );
+    assert.ok(!JSON.stringify(items).includes("made-up-password"));
+  });
+
+  test("closing the list does nothing", async () => {
+    listed = [LISTED, SECOND];
+
+    await open();
+
+    assert.deepStrictEqual([opened, desktop.said(), desktop.errors], [[], [], []]);
+  });
+
+  test("a row of a tunnel that has stopped opens nothing", async () => {
+    const old = row(LISTED);
+    listed = [];
+
+    await open(old);
+
+    assert.deepStrictEqual(opened, []);
+    assert.deepStrictEqual(desktop.said(), [GONE]);
+  });
+
+  test("a tunnel that stops while the list is open is not opened", async () => {
+    listed = [LISTED, SECOND];
+    pick.callsFake(async (items: unknown[]) => {
+      listed = [LISTED];
+      return items[1];
+    });
+
+    await open();
+
+    assert.deepStrictEqual(opened, []);
+    assert.deepStrictEqual(desktop.said(), [GONE]);
+  });
+
+  for (const [what, refuse] of [
+    ["is declined", () => openExternal.resolves(false)],
+    ["fails", () => openExternal.rejects(new Error("made-up failure"))],
+  ] as const) {
+    test(`when opening ${what}, the address is shown`, async () => {
+      refuse();
+
+      await open(row(LISTED));
+
+      assert.deepStrictEqual(desktop.said(), [`The browser was not opened. The address is ${URL_A}.`]);
+      assert.deepStrictEqual(desktop.errors, []);
+    });
+  }
+
+  /** The ready message, with the button the user presses on it */
+  async function press(button: string | undefined, beforePressing = () => undefined as void): Promise<string[]> {
+    let offered: string[] = [];
+    (Messages.showInfo as sinon.SinonStub).callsFake(async (message: string, ...items: string[]) => {
+      desktop.infos.push([message, ...items]);
+      if (items.length === 0) {
+        return undefined;
+      }
+      offered = items;
+      beforePressing();
+      return button;
+    });
+    await announceQuickTunnel(manager, started("connected"));
+    return offered;
+  }
+
+  test("the ready message offers Open, which opens the address", async () => {
+    const offered = await press("Open");
+
+    assert.strictEqual(offered[0], "Open");
+    assert.deepStrictEqual(opened, [`${URL_A}/`]);
+  });
+
+  test("the ready message closed without a button opens nothing", async () => {
+    await press(undefined);
+
+    assert.deepStrictEqual(opened, []);
+  });
+
+  test("Open on the message of a tunnel that has since stopped opens nothing", async () => {
+    await press("Open", () => {
+      listed = [];
+    });
+
+    assert.deepStrictEqual(opened, []);
+    assert.strictEqual(desktop.said()[1], GONE);
+  });
+
+  test("the stop command lists the tunnels as before", async () => {
+    listed = [LISTED, SECOND];
+    pick.callsFake(async (items: unknown[]) => items[1]);
+    sandbox.stub(Messages, "showModal").resolves("Stop");
+
+    await commands["tunnelfy.stopQuickTunnel"]();
+
+    assert.strictEqual(pick.firstCall.args[1].placeHolder, "Select a quick tunnel to stop");
+    assert.deepStrictEqual(stopped, [SECOND.tunnelId]);
+  });
+
+  test("a click on a row still copies the address", () => {
+    assert.strictEqual(row(LISTED).command?.command, "tunnelfy.copyQuickTunnelUrl");
+  });
+
+  suite("in package.json", () => {
+    let contributes: any;
+
+    suiteSetup(async () => {
+      contributes = (await waitForExtensionActivation())!.packageJSON.contributes;
+    });
+
+    test("a row has its buttons in this order", () => {
+      const buttons = contributes.menus["view/item/context"]
+        .filter((entry: any) => entry.when.includes("viewItem == quickTunnel"))
+        .sort((a: any, b: any) => a.group.localeCompare(b.group))
+        .map((entry: any) => entry.command);
+
+      assert.deepStrictEqual(buttons, [
+        "tunnelfy.copyQuickTunnelUrl",
+        "tunnelfy.openQuickTunnel",
+        "tunnelfy.stopQuickTunnel",
+      ]);
+    });
+
+    for (const [id, title] of [["tunnelfy.openQuickTunnel", "Open Quick Tunnel in Browser"]]) {
+      test(`${id} is in the Command Palette as "Tunnelfy: ${title}"`, () => {
+        const command = contributes.commands.find((entry: any) => entry.command === id);
+
+        assert.deepStrictEqual([command.category, command.title], ["Tunnelfy", title]);
+        assert.ok(command.icon, "no icon for the row's button");
+        assert.ok(!contributes.menus.commandPalette.some((entry: any) => entry.command === id));
+      });
+    }
+  });
 });

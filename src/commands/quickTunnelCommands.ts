@@ -10,7 +10,7 @@ import { CloudflaredNotFoundError, ExplainedStartError, StopResult } from "../se
 import { rememberUrlPassword } from "../utils/secrets";
 import { findListeningPorts } from "../services/listeningPorts";
 import { pickAddress } from "./portPicker";
-import { announceQuickTunnel } from "./quickTunnelShare";
+import { announceQuickTunnel, openQuickTunnel } from "./quickTunnelShare";
 
 /**
  * Tells the user what a quick-tunnel stop actually did; the "stopped" message
@@ -34,6 +34,41 @@ export async function reportQuickTunnelStop(
       );
       return;
   }
+}
+
+/** The listed quick tunnels as a pick list shows them: name, port and public address */
+function quickTunnelPicks(tunnels: QuickTunnelTreeItem[]) {
+  return tunnels.map((tunnel) => ({
+    label: tunnel.name || `Quick Tunnel on port ${tunnel.port}`,
+    description: `Port: ${tunnel.port}`,
+    detail: tunnel.tunnelUrl || "URL not available",
+    port: tunnel.port,
+    name: tunnel.name,
+    tunnelId: tunnel.tunnelId,
+  }));
+}
+
+/**
+ * The tunnel a command run without a row is about: the only one listed, or the one the user
+ * picks. Nothing when none is running, which is said, or when the list is closed.
+ */
+async function chooseQuickTunnel(
+  quickTunnelProvider: QuickTunnelTreeDataProvider,
+  placeHolder: string,
+): Promise<string | undefined> {
+  const tunnels = await quickTunnelProvider.getChildren();
+  if (tunnels.length === 0) {
+    await Messages.showInfo(Messages.QUICK_TUNNEL_NONE);
+    return undefined;
+  }
+  if (tunnels.length === 1) {
+    return tunnels[0].tunnelId;
+  }
+  const selected = await vscode.window.showQuickPick(quickTunnelPicks(tunnels), {
+    placeHolder,
+    ignoreFocusOut: true,
+  });
+  return selected?.tunnelId;
 }
 
 export function registerQuickTunnelCommands(
@@ -149,20 +184,10 @@ export function registerQuickTunnelCommands(
             return;
           }
 
-          const selected = await vscode.window.showQuickPick(
-            quickTunnels.map((tunnel) => ({
-              label: tunnel.name || `Quick Tunnel on port ${tunnel.port}`,
-              description: `Port: ${tunnel.port}`,
-              detail: tunnel.tunnelUrl || "URL not available",
-              port: tunnel.port,
-              name: tunnel.name,
-              tunnelId: tunnel.tunnelId,
-            })),
-            {
-              placeHolder: "Select a quick tunnel to stop",
-              ignoreFocusOut: true,
-            },
-          );
+          const selected = await vscode.window.showQuickPick(quickTunnelPicks(quickTunnels), {
+            placeHolder: "Select a quick tunnel to stop",
+            ignoreFocusOut: true,
+          });
 
           if (selected) {
             // Show confirmation dialog
@@ -183,6 +208,25 @@ export function registerQuickTunnelCommands(
             error,
           );
           await Messages.showError(Messages.ERROR_STOP_TUNNEL(error));
+        }
+      },
+    ),
+  );
+
+  // Open Quick Tunnel Command
+  disposables.push(
+    vscode.commands.registerCommand(
+      "tunnelfy.openQuickTunnel",
+      async (item?: QuickTunnelTreeItem) => {
+        try {
+          const tunnelId =
+            item?.tunnelId ?? (await chooseQuickTunnel(quickTunnelProvider, Messages.QUICK_TUNNEL_PICK_OPEN));
+          if (tunnelId) {
+            await openQuickTunnel(quickTunnelProvider.tunnelManager, tunnelId);
+          }
+        } catch (error) {
+          logger.error(LogComponent.COMMAND, "Failed to open the quick tunnel", error);
+          await Messages.showError(Messages.ERROR_GENERIC(error));
         }
       },
     ),

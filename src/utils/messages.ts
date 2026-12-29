@@ -103,6 +103,12 @@ export class Messages {
     "The address was not copied, because your clipboard holds a tunnel token. Click the tunnel's row to copy it.";
   static readonly QUICK_TUNNEL_ENDED_EARLY = (name?: string) =>
     `${Messages.QUICK_TUNNEL_SUBJECT(name)} stopped before it connected to Cloudflare. Its address does not work.`;
+  // Open and Show QR Code, from the ready message, a row or the Command Palette
+  static readonly QUICK_TUNNEL_OPEN_ACTION = "Open";
+  static readonly QUICK_TUNNEL_PICK_OPEN = "Select a quick tunnel to open";
+  static readonly QUICK_TUNNEL_NONE = "No quick tunnel is running.";
+  static readonly QUICK_TUNNEL_GONE = "That quick tunnel has stopped, so its address no longer works.";
+  static readonly QUICK_TUNNEL_NOT_OPENED = (url: string) => `The browser was not opened. The address is ${url}.`;
   static readonly QUICK_TUNNEL_STOPPED = (
     name?: string,
     port?: string | number,
@@ -320,8 +326,8 @@ export class Messages {
   };
 
   // Helper methods for showing messages
-  static async showInfo(message: string): Promise<void> {
-    await vscode.window.showInformationMessage(message);
+  static async showInfo(message: string, ...items: string[]): Promise<string | undefined> {
+    return await vscode.window.showInformationMessage(message, ...items);
   }
 
   static async showWarning(

@@ -331,6 +331,7 @@ suite("Quick Tunnels Test Suite", () => {
       errors = [];
       sinon.stub(Messages, "showInfo").callsFake(async (message: string) => {
         infos.push(message);
+        return undefined;
       });
       sinon.stub(Messages, "showError").callsFake(async (message: unknown) => {
         errors.push(message);

@@ -52,7 +52,8 @@
     "images/sidebar.svg",
     "README.md",
     "CHANGELOG.md",
-    "LICENSE"
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "contributes": {
     "viewsContainers": {
@@ -418,5 +419,8 @@
     "sinon": "^19.0.2",
     "ts-node": "^10.9.2",
     "typescript": "^5.3.3"
+  },
+  "dependencies": {
+    "qrcode-generator": "2.0.4"
   }
 }

@@ -2,6 +2,14 @@
 
 All notable changes to the "tunnelfy" extension will be documented in this file.
 
+## [Unreleased]
+
+- NEW: When you create a quick tunnel, Tunnelfy suggests the ports that local servers listen on. You can still type any port or address.
+- NEW: Open a quick tunnel in your browser, or show it as a QR code for your phone, from the message, the tunnel's row or the Command Palette.
+- UPDATED: A quick tunnel's address is now copied to your clipboard when the tunnel is connected, replacing what was there. A tunnel token that Tunnelfy copied and has not cleared yet is not overwritten.
+- UPDATED: The message that a quick tunnel is running now comes when it is connected, not as soon as it has an address. After 30 seconds without a connection it says that the address may not work yet.
+- FIXED: A typed address such as `127.0.0.1:8080` now serves port 8080. Before, only the digits at the start of it were read. A host and port without `http://` get it added, and other text that is not a port or an address is now refused, for quick and permanent tunnels.
+
 ## [0.3.0] - 2026-12-29
 
 - NEW: If you do not have `cloudflared`, Tunnelfy offers to download it. It gets one tested version from Cloudflare's release page on GitHub, checks it against a checksum built into the extension, and keeps it in Tunnelfy's own storage. A `cloudflared` you installed is still used first, and installing it yourself still works.

@@ -1,0 +1,606 @@
+import * as assert from "assert";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import * as sinon from "sinon";
+import * as vscode from "vscode";
+import { registerQuickTunnelCommands } from "../../commands/quickTunnelCommands";
+import { registerTunnelCommands } from "../../commands/tunnelCommands";
+import { startLogCleanup } from "../../extension";
+import { TunnelManager } from "../../services/cloudflared";
+import { TunnelLogger } from "../../services/cloudflared/TunnelLogger";
+import { OWNED_TUNNELS_KEY, TunnelProcessRegistry } from "../../services/cloudflared/TunnelProcessRegistry";
+import * as cloudflaredUtils from "../../utils/cloudflaredUtils";
+import { Logger, LogComponent } from "../../utils/logger";
+import { Messages } from "../../utils/messages";
+import { rememberUrlPassword } from "../../utils/secrets";
+import { TunnelTreeItem } from "../../views/tunnelTreeView";
+import { createFakeKill, createFakeSpawn, createRecordingLogger, FakeChild, FakeSpawn, wait } from "./fakeProcess";
+import { TestMemento } from "./testUtils";
+
+// TUNNEL-114. All passwords are made up, and each test has its own: what one test tells the shared
+// rule to remove must not be what makes another one pass.
+
+const TUNNEL_ID = "123e4567-e89b-12d3-a456-426614174000";
+const OTHER_ID = "223e4567-e89b-12d3-a456-426614174000";
+const THIRD_ID = "323e4567-e89b-12d3-a456-426614174000";
+const URL_A = "https://alpha-bravo.trycloudflare.com";
+
+// What cloudflared 2026.12.2 writes. logClientOptions (cmd/cloudflared/tunnel/configuration.go)
+// prints its flags as Go formats a map, the target address as it was typed. An address with a space
+// in the password is refused by cloudflared's own parser (validation/validation.go), which quotes it
+const settings = (address: string) =>
+  `2026-12-28T10:00:00Z INF Settings: map[ha-connections:1 no-autoupdate:true url:${address}]\n`;
+const refused = (address: string) =>
+  `2026-12-28T10:00:00Z ERR Couldn't start tunnel error="Error validating origin URL: URL ${address} has invalid format"\n` +
+  `Error validating origin URL: URL ${address} has invalid format\n`;
+
+const temporaryFolder = () => fs.mkdtempSync(path.join(os.tmpdir(), "tunnelfy-url-"));
+const tunnelLog = (folder: string, tunnelId: string) => path.join(folder, "logs", "tunnels", `${tunnelId}.log`);
+
+suite("A target address's password in a tunnel's own log (TUNNEL-114)", () => {
+  let folder: string;
+  let tunnelLogger: TunnelLogger;
+
+  setup(() => {
+    folder = temporaryFolder();
+    tunnelLogger = new TunnelLogger(createRecordingLogger().logger, folder);
+  });
+
+  teardown(async () => {
+    await tunnelLogger.dispose();
+    await wait(20);
+    fs.rmSync(folder, { recursive: true, force: true });
+  });
+
+  async function written(tunnelId = TUNNEL_ID): Promise<string> {
+    await tunnelLogger.closeStream(tunnelId);
+    return fs.readFileSync(tunnelLog(folder, tunnelId), "utf8");
+  }
+
+  const append = (text: string, source?: "stdout" | "stderr") => tunnelLogger.appendOutput(TUNNEL_ID, text, source);
+
+  test("it is left out of the settings line, and nothing else changes", async () => {
+    const other = "2026-12-28T10:00:01Z INF ask ops@example.com about http://localhost:8080, or see //a@b\n";
+    tunnelLogger.protectOutput(TUNNEL_ID, "http://user:made up one@localhost:8080");
+
+    append(settings("http://user:made up one@localhost:8080") + other);
+
+    assert.strictEqual(await written(), settings("http://[redacted]@localhost:8080") + other);
+  });
+
+  test("it is left out when the line arrives in pieces, cut anywhere", async () => {
+    const address = "http://user:made-up-two@localhost:8080";
+    const line = settings(address);
+    tunnelLogger.protectOutput(TUNNEL_ID, address);
+
+    for (let cut = 1; cut < line.length; cut++) {
+      append(line.slice(0, cut));
+      append(line.slice(cut));
+    }
+    for (const character of line) {
+      append(character);
+    }
+
+    assert.strictEqual(await written(), settings("http://[redacted]@localhost:8080").repeat(line.length));
+  });
+
+  test("a line of one stream is not cut apart by the other stream", async () => {
+    const address = "http://user:made-up-three@localhost:8080";
+    const line = settings(address);
+    const cut = line.indexOf("up-three");
+    tunnelLogger.protectOutput(TUNNEL_ID, address);
+
+    append(line.slice(0, cut), "stderr");
+    append("a line on the other stream\n", "stdout");
+    append(line.slice(cut), "stderr");
+
+    assert.strictEqual(
+      await written(),
+      "a line on the other stream\n" + settings("http://[redacted]@localhost:8080"),
+    );
+  });
+
+  test("it is left out while the log is being rotated, and no line is lost", async function () {
+    this.timeout(20000);
+    const address = "http://user:made-up-four@localhost:8080";
+    const line = settings(address);
+    const small = new TunnelLogger(createRecordingLogger().logger, folder, { maxLogSize: 4096 });
+    const checks: Promise<void>[] = [];
+    const checkAndRotate = (small as any).checkAndRotateLogs.bind(small);
+    (small as any).checkAndRotateLogs = (id: string) => {
+      const check = checkAndRotate(id);
+      checks.push(check);
+      return check;
+    };
+    small.protectOutput(TUNNEL_ID, address);
+
+    for (let i = 0; i < 120; i++) {
+      // Cut inside the password, with time for a rotation to run between the two pieces
+      const cut = line.indexOf("up-four");
+      small.appendOutput(TUNNEL_ID, line.slice(0, cut));
+      if (i % 10 === 0) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      small.appendOutput(TUNNEL_ID, line.slice(cut));
+    }
+    for (let i = 0; i < checks.length; i++) {
+      await checks[i];
+    }
+    await small.closeStream(TUNNEL_ID);
+
+    const logs = path.join(folder, "logs", "tunnels");
+    const files = fs.readdirSync(logs);
+    const content = files.map((file) => fs.readFileSync(path.join(logs, file), "utf8")).join("");
+    assert.ok(files.length >= 2, `expected a rotation, got ${files.join(", ")}`);
+    assert.ok(!content.includes("up-four"), "the password was written");
+    assert.strictEqual(content.split("url:http://[redacted]@localhost:8080]\n").length - 1, 120);
+  });
+
+  test("a last line without an end is written once the output has ended", async () => {
+    tunnelLogger.protectOutput(TUNNEL_ID, "http://user:made-up-five@localhost:8080");
+
+    append("first\nlast words, http://user:made-up-five@localh", "stderr");
+    assert.strictEqual(await written(), "first\n");
+    tunnelLogger.flushOutput(TUNNEL_ID);
+
+    assert.strictEqual(await written(), "first\nlast words, http://[redacted]@localh");
+  });
+
+  test("a last line without an end is written when the logger is disposed", async () => {
+    tunnelLogger.protectOutput(TUNNEL_ID, "http://user:made-up-six@localhost:8080");
+
+    append("last words");
+    await tunnelLogger.dispose();
+    await wait(50);
+
+    assert.strictEqual(fs.readFileSync(tunnelLog(folder, TUNNEL_ID), "utf8"), "last words");
+  });
+
+  test("a line that never ends is not held in memory, and the password in it is still left out", async function () {
+    this.timeout(20000);
+    const address = "http://user:made up seven@localhost";
+    const padding = "x".repeat(70 * 1024);
+    const held = () => [...(tunnelLogger as any).held.values()].join("").length;
+
+    // The long line is cut off at every place inside the address
+    for (let cut = 1; cut < address.length; cut++) {
+      tunnelLogger.protectOutput(TUNNEL_ID, address);
+      append(padding + address.slice(0, cut));
+      assert.ok(held() < 200, `${held()} characters held`);
+      append(address.slice(cut));
+      append("\n");
+    }
+
+    const expected = `${padding}http://[redacted]@localhost\n`;
+    assert.strictEqual(await written(), expected.repeat(address.length - 1));
+  });
+
+  test("it is left out in every form it may be printed in", async () => {
+    // Typed with an encoded space, a quote and a letter that takes two bytes
+    tunnelLogger.protectOutput(TUNNEL_ID, 'http://user:made%20up"eight-ä@localhost');
+
+    const forms = [
+      'user:made%20up"eight-ä',
+      'user:made up"eight-ä',
+      "user:made%20up%22eight-%C3%A4",
+      "user%3Amade%20up%22eight-%c3%a4",
+      'user:made up\\"eight-ä',
+    ];
+    for (const form of forms) {
+      append(`url:http://${form}@localhost\n`);
+    }
+
+    assert.strictEqual(await written(), "url:http://[redacted]@localhost\n".repeat(forms.length));
+  });
+
+  test("a user name without a password is left out too", async () => {
+    tunnelLogger.protectOutput(TUNNEL_ID, "http://made up nine@localhost");
+
+    append(settings("http://made up nine@localhost"));
+
+    assert.strictEqual(await written(), settings("http://[redacted]@localhost"));
+  });
+
+  test("the output of an address without a password is written as it arrives", async () => {
+    tunnelLogger.protectOutput(TUNNEL_ID, "http://localhost:8080");
+
+    append("half a line, mail a@b");
+
+    assert.strictEqual(await written(), "half a line, mail a@b");
+  });
+});
+
+suite("A target address's password on screen and in extension.log (TUNNEL-114)", () => {
+  const shared = Logger as unknown as { instance?: Logger };
+  let sandbox: sinon.SinonSandbox;
+  let previous: Logger | undefined;
+  let logger: Logger;
+  let panel: string[];
+  let onScreen: string[];
+  let folder: string;
+  let spawn: FakeSpawn;
+  let registry: TunnelProcessRegistry;
+  let manager: TunnelManager;
+
+  setup(() => {
+    sandbox = sinon.createSandbox();
+    panel = [];
+    onScreen = [];
+    sandbox.stub(vscode.window, "createOutputChannel").returns({
+      appendLine: (line: string) => panel.push(line),
+      show: () => undefined,
+      dispose: () => undefined,
+    } as never);
+    const record = async (message: unknown) => {
+      onScreen.push(JSON.stringify(message));
+      return undefined;
+    };
+    sandbox.stub(Messages, "showInfo").callsFake(record);
+    sandbox.stub(Messages, "showError").callsFake(record);
+    folder = temporaryFolder();
+    previous = shared.instance;
+    shared.instance = undefined;
+    logger = Logger.initialize({ extensionPath: folder, subscriptions: [] } as unknown as vscode.ExtensionContext);
+
+    spawn = createFakeSpawn();
+    registry = new TunnelProcessRegistry({
+      memento: new TestMemento(),
+      logger,
+      spawn: spawn.spawn,
+      kill: createFakeKill(() => spawn.children).kill,
+      probe: async () => ({ state: "dead" }),
+    });
+    const context = {
+      globalStoragePath: folder,
+      workspaceState: new TestMemento(),
+      globalState: new TestMemento(),
+    } as unknown as vscode.ExtensionContext;
+    const api = {
+      getTunnelInfo: async () => ({ name: "web", account_tag: "account" }),
+      getTunnelToken: async () => "made-up-token",
+    } as any;
+    const profiles = { getActiveProfile: async () => "profile", getProfileAccountId: async () => "account" } as any;
+    manager = new TunnelManager(context, logger, api, profiles, registry, {
+      locate: async () => "/fake/bin/cloudflared",
+    });
+  });
+
+  teardown(async () => {
+    await manager.stopAllOwned(500);
+    manager.dispose();
+    registry.dispose();
+    await written();
+    shared.instance = previous;
+    sandbox.restore();
+    fs.rmSync(folder, { recursive: true, force: true });
+  });
+
+  /** The Output panel and, once it is all written out, extension.log */
+  async function written(): Promise<[string, string]> {
+    const stream = (logger as unknown as { fileStream: fs.WriteStream }).fileStream;
+    if (!stream.writableEnded) {
+      await new Promise((resolve) => {
+        stream.once("close", resolve);
+        stream.end();
+      });
+    }
+    return [panel.join("\n"), fs.readFileSync(path.join(folder, "logs", "extension.log"), "utf8")];
+  }
+
+  async function nextChild(): Promise<FakeChild> {
+    for (let i = 0; i < 500 && spawn.children.length === 0; i++) {
+      await wait(10);
+    }
+    await wait(5);
+    return spawn.children[0];
+  }
+
+  async function ownLog(prefix: string): Promise<string> {
+    await wait(50);
+    const logs = path.join(folder, "logs", "tunnels");
+    const file = fs.readdirSync(logs).find((name) => name.startsWith(prefix));
+    assert.ok(file, `no log for ${prefix}`);
+    return fs.readFileSync(path.join(logs, file), "utf8");
+  }
+
+  async function assertNowhere(secret: string, tunnelFile: string): Promise<void> {
+    const places = [...(await written()), tunnelFile, onScreen.join("\n")];
+    for (const [index, place] of places.entries()) {
+      assert.ok(!place.includes(secret), `${secret} is in place ${index}:\n${place}`);
+    }
+    for (const place of places.slice(0, 3)) {
+      assert.ok(place.includes("[redacted]@localhost:8080"), `the address is missing:\n${place}`);
+    }
+  }
+
+  test("a password with a space, in a quick tunnel that cloudflared refuses", async () => {
+    // Digits and a space first: a pattern would take this for a port and the text after it
+    const address = "http://user:10 made up@localhost:8080";
+    const output = settings(address) + refused(address);
+    const failed = assert.rejects(manager.createQuickTunnel(address));
+    const child = await nextChild();
+
+    child.write(output.slice(0, output.indexOf("made up")), "stderr");
+    child.write(output.slice(output.indexOf("made up")), "stderr");
+    child.exit(1);
+    child.emit("close", 1, null);
+    await failed;
+
+    await assertNowhere("made up", await ownLog("quick-8080-"));
+  });
+
+  test("a password with a character that is split between two reads", async () => {
+    const address = "http://user:made-up-tän@localhost:8080";
+    const output = Buffer.from(settings(address) + `INF |  ${URL_A}  |\n`);
+    const started = manager.createQuickTunnel(address);
+    const child = await nextChild();
+
+    // Between the two bytes of the "ä"
+    const cut = output.indexOf("ä") + 1;
+    child.stderr.write(output.subarray(0, cut));
+    child.stderr.write(output.subarray(cut));
+    await started;
+
+    const log = await ownLog("quick-8080-");
+    assert.ok(log.includes(settings("http://[redacted]@localhost:8080")), log);
+    await assertNowhere("made-up-t", log);
+  });
+
+  test("a password with a space, in a named tunnel whose output ends mid-line", async () => {
+    const address = "http://user:made up eleven@localhost:8080";
+    const output = settings(address) + `the last words about ${address}`;
+    await manager.runTunnel(TUNNEL_ID, address);
+    const child = await nextChild();
+
+    child.write(output.slice(0, 100), "stderr");
+    child.write(output.slice(100), "stderr");
+    child.exit(0);
+    child.emit("close", 0, null);
+
+    const log = await ownLog(TUNNEL_ID);
+    assert.ok(log.includes("the last words about http://[redacted]@localhost:8080"), log);
+    await assertNowhere("made up eleven", log);
+  });
+
+  test("the command logs no password before the tunnel is started", async () => {
+    const commands: Record<string, () => Promise<unknown>> = {};
+    sandbox.stub(vscode.commands, "registerCommand").callsFake(((id: string, handler: () => Promise<unknown>) => {
+      commands[id] = handler;
+      return { dispose: () => undefined };
+    }) as never);
+    sandbox.stub(cloudflaredUtils, "checkAndPromptCloudflared").resolves(true);
+    sandbox
+      .stub(vscode.window, "showInputBox")
+      .onFirstCall().resolves("")
+      .onSecondCall().resolves("http://user:12 made up@localhost:8080");
+    registerQuickTunnelCommands(
+      { subscriptions: [] } as unknown as vscode.ExtensionContext,
+      { addQuickTunnel: async () => undefined } as any,
+    );
+
+    await commands["tunnelfy.createQuickTunnel"]();
+
+    for (const output of await written()) {
+      assert.ok(output.includes("with URL http://[redacted]@localhost:8080"), output);
+      assert.ok(!output.includes("made up"), output);
+    }
+  });
+
+  test("a password that looks like a token in part is removed whole", async () => {
+    const address = "http://user:made up fourteen eyJmadeUpValue@localhost:8080";
+    rememberUrlPassword(address);
+
+    logger.info(LogComponent.TUNNEL, `for ${address}`);
+
+    for (const output of await written()) {
+      assert.ok(output.includes("for http://[redacted]@localhost:8080"), output);
+    }
+  });
+
+  test("a password that ends in another one is removed whole", async () => {
+    rememberUrlPassword("http://sixteen@localhost:8080");
+    const address = "http://user:made up:sixteen@localhost:8080";
+    rememberUrlPassword(address);
+
+    logger.info(LogComponent.TUNNEL, `for ${address}`);
+
+    for (const output of await written()) {
+      assert.ok(output.includes("for http://[redacted]@localhost:8080"), output);
+    }
+  });
+
+  test("ordinary text between an address and a later @ stays", async () => {
+    rememberUrlPassword("http://user:made up thirteen@localhost:8080");
+    const text = "no reply from http://localhost:8080, ask bob@example.com or see //host: a@b";
+
+    logger.info(LogComponent.TUNNEL, text);
+
+    for (const output of await written()) {
+      assert.ok(output.includes(text), output);
+    }
+  });
+});
+
+suite("An address with a slash in its password is refused (TUNNEL-114)", () => {
+  let sandbox: sinon.SinonSandbox;
+  let commands: Record<string, (...args: unknown[]) => Promise<unknown>>;
+  let validate: ((value: string) => unknown) | undefined;
+
+  setup(() => {
+    sandbox = sinon.createSandbox();
+    commands = {};
+    validate = undefined;
+    sandbox.stub(vscode.commands, "registerCommand").callsFake(((id: string, handler: () => Promise<unknown>) => {
+      commands[id] = handler;
+      return { dispose: () => undefined };
+    }) as never);
+    sandbox.stub(cloudflaredUtils, "checkAndPromptCloudflared").resolves(true);
+    // Keeps the check of the box that asks for the address, and leaves the box as Escape does
+    sandbox.stub(vscode.window, "showInputBox").callsFake((async (options: vscode.InputBoxOptions) => {
+      if (options.prompt !== Messages.ADDRESS_INPUT_PROMPT) {
+        return "";
+      }
+      validate = options.validateInput;
+      return undefined;
+    }) as never);
+  });
+
+  teardown(() => sandbox.restore());
+
+  function assertRefused(): void {
+    assert.ok(validate, "no address was asked for");
+    assert.strictEqual(validate("http://user:made/up@localhost:8080"), Messages.ADDRESS_INPUT_VALIDATION_ERROR);
+    assert.strictEqual(validate("http://user:made up@localhost:8080"), null);
+  }
+
+  const context = () => ({ subscriptions: [] }) as unknown as vscode.ExtensionContext;
+
+  test("by the box for a quick tunnel", async () => {
+    registerQuickTunnelCommands(context(), {} as any);
+
+    await commands["tunnelfy.createQuickTunnel"]();
+
+    assertRefused();
+  });
+
+  test("by the box for a named tunnel", async () => {
+    const api = { listTunnels: async () => [{ connections: [] }] } as any;
+    registerTunnelCommands(
+      context(), {} as any, api, {} as any, {} as any, {} as any, {} as any, createRecordingLogger().logger,
+    );
+
+    await commands["tunnelfy.startTunnel"](new TunnelTreeItem("web", TUNNEL_ID, "stopped", "local", false));
+
+    assertRefused();
+  });
+});
+
+suite("Old tunnel logs (TUNNEL-114)", () => {
+  let folder: string;
+  let logs: string;
+  let memento: TestMemento;
+  let manager: TunnelManager;
+  let registry: TunnelProcessRegistry;
+  let lines: ReturnType<typeof createRecordingLogger>["lines"];
+  let logger: Logger;
+
+  setup(() => {
+    folder = temporaryFolder();
+    logs = path.join(folder, "logs", "tunnels");
+    ({ logger, lines } = createRecordingLogger());
+    memento = new TestMemento();
+    registry = new TunnelProcessRegistry({ memento, logger, probe: async () => ({ state: "unknown" }) });
+    const context = { globalStoragePath: folder, globalState: memento } as unknown as vscode.ExtensionContext;
+    manager = new TunnelManager(context, logger, {} as any, {} as any, registry);
+  });
+
+  teardown(() => {
+    manager.dispose();
+    registry.dispose();
+    fs.rmSync(folder, { recursive: true, force: true });
+  });
+
+  function file(name: string, ageInDays: number): void {
+    const full = path.join(logs, name);
+    fs.writeFileSync(full, "made-up line\n");
+    const time = new Date(Date.now() - ageInDays * 24 * 60 * 60 * 1000);
+    fs.utimesSync(full, time, time);
+  }
+
+  /** A tunnel that another window started and recorded */
+  const record = (tunnelId: string) => ({
+    tunnelId, pid: 4242, startedAt: 1, kind: "named", target: "http://localhost:8080", ownerPid: 4141,
+  });
+  const names = () => fs.readdirSync(logs).sort();
+
+  test("those older than 7 days are removed, rotated ones too, and no other file", async () => {
+    file(`${TUNNEL_ID}.log`, 8);
+    file(`${TUNNEL_ID}.5.log`, 8);
+    file("quick-8080-1700000000000.log", 8);
+    file(`${OTHER_ID}.log`, 6);
+    const others = ["extension.log", "notes.txt", `${THIRD_ID}.log.bak`, `copy of ${THIRD_ID}.log`, "quick-notes.log"];
+    for (const name of others) {
+      file(name, 30);
+    }
+    const folderNamedLikeOne = path.join(logs, `${THIRD_ID}.log`);
+    fs.mkdirSync(folderNamedLikeOne);
+    const old = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(folderNamedLikeOne, old, old);
+
+    await manager.cleanupOldLogs();
+
+    assert.deepStrictEqual(names(), [...others, `${OTHER_ID}.log`, `${THIRD_ID}.log`].sort());
+    assert.deepStrictEqual(lines.filter(({ level }) => level !== "info"), []);
+  });
+
+  test("those of a tunnel recorded as running stay, also in another window", async () => {
+    await memento.update(OWNED_TUNNELS_KEY, [record(TUNNEL_ID)]);
+    file(`${TUNNEL_ID}.log`, 8);
+    file(`${TUNNEL_ID}.1.log`, 9);
+    file(`${OTHER_ID}.log`, 8);
+
+    await manager.cleanupOldLogs();
+
+    assert.deepStrictEqual(names(), [`${TUNNEL_ID}.1.log`, `${TUNNEL_ID}.log`]);
+  });
+
+  test("a record that is dropped while the start goes on still keeps its log this time", async () => {
+    await memento.update(OWNED_TUNNELS_KEY, [record(TUNNEL_ID)]);
+    file(`${TUNNEL_ID}.log`, 8);
+
+    const cleaning = manager.cleanupOldLogs();
+    void memento.update(OWNED_TUNNELS_KEY, []);
+    await cleaning;
+
+    assert.deepStrictEqual(names(), [`${TUNNEL_ID}.log`]);
+  });
+
+  test("a tunnel that another window starts while the old logs are removed keeps its log", async () => {
+    file(`${TUNNEL_ID}.log`, 8);
+
+    const cleaning = manager.cleanupOldLogs();
+    void memento.update(OWNED_TUNNELS_KEY, [record(TUNNEL_ID)]);
+    await cleaning;
+
+    assert.deepStrictEqual(names(), [`${TUNNEL_ID}.log`]);
+  });
+
+  test("the log this window is writing stays", async () => {
+    const tunnelLogger = new TunnelLogger(logger, folder);
+    tunnelLogger.appendOutput(TUNNEL_ID, "made-up line\n");
+    await wait(20);
+    const time = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(tunnelLog(folder, TUNNEL_ID), time, time);
+
+    await tunnelLogger.cleanupOldLogs();
+
+    assert.deepStrictEqual(names(), [`${TUNNEL_ID}.log`]);
+    await tunnelLogger.dispose();
+  });
+
+  test("a failure is a warning, which does not open the Output panel", async () => {
+    file(`${TUNNEL_ID}.log`, 8);
+    sinon.stub(registry, "recordedTunnelIds")
+      .onFirstCall().returns(new Set())
+      .throws(new Error("made-up failure"));
+
+    await manager.cleanupOldLogs();
+
+    assert.deepStrictEqual(names(), [`${TUNNEL_ID}.log`]);
+    assert.deepStrictEqual(lines.map(({ level }) => level), ["warn"]);
+  });
+
+  test("the start does not wait for them, and a failure to begin is only a warning", async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    assert.strictEqual(startLogCleanup({ cleanupOldLogs: () => pending }, logger), undefined);
+    finish();
+
+    startLogCleanup({ cleanupOldLogs: () => Promise.reject(new Error("made-up failure")) }, logger);
+    await wait(10);
+
+    assert.deepStrictEqual(lines.map(({ level }) => level), ["warn"]);
+    assert.ok(lines[0].message.includes("made-up failure"));
+  });
+});

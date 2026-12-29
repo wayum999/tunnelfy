@@ -432,6 +432,9 @@ export class TunnelProcessRegistry implements vscode.Disposable {
           this.logger.warn(LogComponent.TUNNEL, `Output handler failed for tunnel ${tunnelId}: ${errorCode(error)}`);
         }
       };
+      // A character split between two reads is put together before it is passed on
+      child.stdout?.setEncoding("utf8");
+      child.stderr?.setEncoding("utf8");
       child.stdout?.on("data", forward("stdout"));
       child.stderr?.on("data", forward("stderr"));
 
@@ -539,6 +542,11 @@ export class TunnelProcessRegistry implements vscode.Disposable {
 
   isAdopted(tunnelId: string): boolean {
     return this.owned.get(tunnelId)?.some((entry) => entry.adopted) ?? false;
+  }
+
+  /** The ids of every recorded tunnel: this window's, and any other window's */
+  recordedTunnelIds(): Set<string> {
+    return new Set([...this.readPersisted().valid, ...this.entries().map((e) => e.record)].map((r) => r.tunnelId));
   }
 
   /** One record per tracked process, so a tunnel id can appear more than once. */

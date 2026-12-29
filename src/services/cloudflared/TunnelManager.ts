@@ -374,6 +374,9 @@ export class TunnelManager {
         }
       }
 
+      // Before anything can log or print the address
+      this.tunnelLogger.protectOutput(tunnelId, targetUrl);
+
       // Get tunnel info first to include name in logs
       const tunnelInfo = await this.apiService.getTunnelInfo(tunnelId);
       if (!tunnelInfo || !tunnelInfo.name) {
@@ -433,8 +436,9 @@ export class TunnelManager {
         command: cloudflaredPath,
         args,
         env,
-        onOutput: (chunk) => this.tunnelLogger.appendOutput(tunnelId, chunk),
+        onOutput: (chunk, source) => this.tunnelLogger.appendOutput(tunnelId, chunk, source),
       });
+      this.flushOutputOnClose(tunnelId, owned.child);
 
       await this.tunnelLogger.logTunnelEvent(tunnelId, "started", {
         targetUrl,
@@ -477,6 +481,23 @@ export class TunnelManager {
    */
   async reconcileOwned(): Promise<void> {
     await this.registry.reconcile();
+  }
+
+  /**
+   * Removes old tunnel log files, except those of tunnels that are running here or in another
+   * window. Failures are logged, not thrown.
+   */
+  async cleanupOldLogs(): Promise<void> {
+    // Read at once: reconcile drops the record of a process it could not check, which may run on
+    const recorded = this.registry.recordedTunnelIds();
+    await this.tunnelLogger.cleanupOldLogs(
+      (tunnelId) => recorded.has(tunnelId) || this.registry.recordedTunnelIds().has(tunnelId),
+    );
+  }
+
+  /** Output is over only when the child closes, which can be after it exits */
+  private flushOutputOnClose(tunnelId: string, child: cp.ChildProcess): void {
+    child.once("close", () => this.tunnelLogger.flushOutput(tunnelId));
   }
 
   /**
@@ -680,6 +701,12 @@ export class TunnelManager {
       // Asked for before anything is announced: without it there is no attempt
       const cloudflaredPath = await this.findCloudflaredPath();
 
+      const idMs = Math.max(Date.now(), this.lastQuickTunnelMs + 1);
+      this.lastQuickTunnelMs = idMs;
+      const quickTunnelId = `quick-${port}-${idMs}`;
+      // Before anything can log or print the address
+      this.tunnelLogger.protectOutput(quickTunnelId, targetUrl);
+
       Messages.showInfo(Messages.QUICK_TUNNEL_STARTING(name, port));
       this.logger.info(
         LogComponent.TUNNEL,
@@ -690,10 +717,6 @@ export class TunnelManager {
       const args = ["tunnel", "--no-autoupdate", "--url", targetUrl];
       const cmdString = `${JSON.stringify(cloudflaredPath)} ${args.join(" ")}`;
       this.logger.info(LogComponent.TUNNEL, `Running command: ${cmdString}`);
-
-      const idMs = Math.max(Date.now(), this.lastQuickTunnelMs + 1);
-      this.lastQuickTunnelMs = idMs;
-      const quickTunnelId = `quick-${port}-${idMs}`;
 
       let outputBuffer = "";
       let errorBuffer = "";
@@ -775,7 +798,7 @@ export class TunnelManager {
         command: cloudflaredPath,
         args,
         onOutput: (chunk, source) => {
-          this.tunnelLogger.appendOutput(quickTunnelId, chunk);
+          this.tunnelLogger.appendOutput(quickTunnelId, chunk, source);
           // After the attempt settles, output is only logged: a late URL announces nothing
           if (settled) {
             return;
@@ -790,6 +813,7 @@ export class TunnelManager {
       });
       // Only now is there a child of this attempt's own to clean up on failure
       attemptId = quickTunnelId;
+      this.flushOutputOnClose(quickTunnelId, owned.child);
 
       this.logger.info(
         LogComponent.TUNNEL,

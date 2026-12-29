@@ -272,7 +272,8 @@ suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
 
     teardown(() => tokens.clear());
 
-    // First: the one below whose clearing is called off leaves its note for the rest of the run
+    // In a window of its own, whose store knows of no copy: an earlier note or the shared time
+    // would hide a token that is noted too late
     test("a token on its way to the clipboard is not overwritten", async () => {
       // One request after the other, each taking its time, as the editor answers them
       const { readText, writeText } = desktop.asFake;
@@ -289,10 +290,11 @@ suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
         begin();
         return inTurn(() => writeText(value));
       };
-      const copying = tokens.copy("made-up-token-on-its-way");
+      const window = newWindow({ get: () => undefined, update: async () => undefined });
+      const copying = window.copyToken("made-up-token-on-its-way");
       await begun;
 
-      await announceQuickTunnel(tunnels("running"), NO_PANELS, started("connected"));
+      await window.ready();
 
       await copying;
       assert.strictEqual(desktop.clipboard.text, "made-up-token-on-its-way");

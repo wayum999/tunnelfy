@@ -40,10 +40,9 @@ type Clear = (tokens: readonly string[]) => Promise<void>;
 let clear: Clear | undefined;
 
 /** Starts one tool, writes `input` to it and resolves with what it printed */
-function run(file: string, args: string[], input: string, options: cp.SpawnOptions = {}): Promise<string> {
+function run(file: string, args: string[], input: string, name: string = path.basename(file)): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = cp.spawn(file, args, {
-      ...options,
       stdio: ["pipe", "pipe", "ignore"],
       timeout: TOOL_TIMEOUT_MS,
       windowsHide: true,
@@ -58,7 +57,7 @@ function run(file: string, args: string[], input: string, options: cp.SpawnOptio
       if (code === 0) {
         resolve(Buffer.concat(output).toString("utf8"));
       } else {
-        reject(new Error(`${path.basename(file)} ended with ${signal ?? `code ${code}`}`));
+        reject(new Error(`${name} ended with ${signal ?? `code ${code}`}`));
       }
     });
     child.stdin?.end(input);
@@ -71,13 +70,19 @@ async function clearOnMac(tokens: readonly string[]): Promise<void> {
   }
 }
 
+/**
+ * PowerShell is started through cmd.exe. A process that Node starts ends with the extension host,
+ * however far it has got, but what that process starts goes on: so a PowerShell that is slower
+ * than VS Code waits still does its work. `detached` is no way to get that, because PowerShell
+ * then exits with code 0 without running anything. The Windows folder holds no space, so cmd.exe
+ * takes the path and the script as they are.
+ */
 function clearOnWindows(systemRoot: string): Clear {
+  const cmd = path.win32.join(systemRoot, "System32", "cmd.exe");
   const powershell = path.win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const args = ["/d", "/c", powershell, "-NoProfile", "-NonInteractive", "-STA", "-Command", WINDOWS_SCRIPT];
   return async (tokens) => {
-    // Detached: a child that is not ends with the extension host, however far it has got
-    await run(powershell, ["-NoProfile", "-NonInteractive", "-STA", "-Command", WINDOWS_SCRIPT], tokens.join("\n"), {
-      detached: true,
-    });
+    await run(cmd, args, tokens.join("\n"), "powershell.exe");
   };
 }
 

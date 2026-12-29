@@ -251,7 +251,7 @@ suite("A copied token when its window closes (TUNNEL-97)", () => {
   suite("on Windows", () => {
     setup(() => setUpClearAtClose(WINDOWS));
 
-    test("PowerShell is started once, by its full path, hidden and on its own", async () => {
+    test("PowerShell is started once, by its full path, hidden, and able to outlive the host", async () => {
       await copy(issued("first"));
       await copy(issued("second"));
 
@@ -259,11 +259,23 @@ suite("A copied token when its window closes (TUNNEL-97)", () => {
 
       assert.strictEqual(tools.started.length, 1);
       const [{ file, args, options, input }] = tools.started;
-      assert.strictEqual(file, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
-      assert.deepStrictEqual(args.slice(0, 4), ["-NoProfile", "-NonInteractive", "-STA", "-Command"]);
+      // Through cmd.exe, whose own child is not ended with the extension host
+      assert.strictEqual(file, "C:\\Windows\\System32\\cmd.exe");
+      assert.deepStrictEqual(args.slice(0, 7), [
+        "/d",
+        "/c",
+        "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-NoProfile",
+        "-NonInteractive",
+        "-STA",
+        "-Command",
+      ]);
+      // cmd.exe reads these as its own, even inside the quotes around the script
+      assert.doesNotMatch(args[args.length - 1], /["%!^]/);
+      // A detached PowerShell exits with code 0 without running its script
       assert.deepStrictEqual(
         [options.detached, options.windowsHide, options.shell, options.timeout],
-        [true, true, false, 10000],
+        [undefined, true, false, 10000],
       );
       assert.strictEqual(input, `${issued("first")}\n${issued("second")}`);
     });

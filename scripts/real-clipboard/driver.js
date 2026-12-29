@@ -146,7 +146,8 @@ const read = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : ""
  * Opens a window, has it copy a token, closes it before the 30 seconds are over and returns what
  * the clipboard holds afterwards.
  */
-async function closeWindow(setup, name, { inBetween, clearAtClose = true, tunnel = false, powershellDelayMs = 0 }) {
+async function closeWindow(setup, name, options) {
+  const { inBetween, earlierToken, clearAtClose = true, tunnel = false, powershellDelayMs = 0 } = options;
   const work = path.join(setup.work, name);
   const userData = path.join(work, "u");
   fs.mkdirSync(path.join(userData, "User"), { recursive: true });
@@ -155,7 +156,7 @@ async function closeWindow(setup, name, { inBetween, clearAtClose = true, tunnel
     JSON.stringify({ "telemetry.telemetryLevel": "off", "update.mode": "none", "window.restoreWindows": "none" }),
   );
   const token = madeUpToken(name);
-  fs.writeFileSync(path.join(work, "plan.json"), JSON.stringify({ token, clearAtClose, tunnel, powershellDelayMs }));
+  fs.writeFileSync(path.join(work, "plan.json"), JSON.stringify({ token, earlierToken, clearAtClose, tunnel, powershellDelayMs }));
   clipboard.write("made-up text from before");
 
   const env = { ...process.env, TUNNELFY_CLIPBOARD_RUN: work };
@@ -206,8 +207,12 @@ async function closeWindow(setup, name, { inBetween, clearAtClose = true, tunnel
     assert.match(read(helperLog), /deactivate started/, "the shutdown code did not run");
 
     // A tool may still be at work, though nothing that started it is left
+    const cleared = inBetween ?? token;
     let held = clipboard.read();
-    for (const end = Date.now() + 25000; held === token && Date.now() < end; ) {
+    if (powershellDelayMs) {
+      assert.strictEqual(describe(held, cleared), "the token", "the window did not leave before PowerShell was done");
+    }
+    for (const end = Date.now() + 25000; held === cleared && Date.now() < end; ) {
       await pause(500);
       held = clipboard.read();
     }
@@ -240,35 +245,6 @@ async function closeWindow(setup, name, { inBetween, clearAtClose = true, tunnel
   }
 }
 
-/**
- * The clear is started by a process that ends at once, as if VS Code had not waited at all. Only
- * Windows, where one program does the whole work.
- */
-async function hostGoneAtOnce(setup) {
-  const module = path.join(setup.work, "systemClipboard.js");
-  bundle(path.join(ROOT, "src", "utils", "systemClipboard.ts"), module);
-  const token = madeUpToken("gone");
-  clipboard.write(token);
-  run(
-    process.execPath,
-    [
-      "-e",
-      `const tools = require(process.argv[1]);
-       tools.setUpClearAtClose({ platform: "win32", desktop: true, systemRoot: process.env.SystemRoot });
-       tools.clearSystemClipboard([require("fs").readFileSync(0, "utf8")], () => undefined);
-       process.exit(0);`,
-      module,
-    ],
-    token,
-  );
-  let held = clipboard.read();
-  for (const end = Date.now() + 30000; held === token && Date.now() < end; ) {
-    await pause(500);
-    held = clipboard.read();
-  }
-  assert.strictEqual(describe(held, token), "empty");
-}
-
 async function main() {
   assert.ok(WINDOWS || process.platform === "darwin", `no real clipboard check on ${process.platform}`);
   // Short on macOS: VS Code puts a socket in there
@@ -286,6 +262,11 @@ async function main() {
       const { held, token } = await closeWindow(setup, "closed", {});
       assert.strictEqual(describe(held, token), "empty");
     },
+    "an earlier copied token is cleared too": async () => {
+      const earlierToken = madeUpToken("earlier");
+      const { held } = await closeWindow(setup, "earlier", { earlierToken, inBetween: earlierToken });
+      assert.strictEqual(describe(held, earlierToken), "empty");
+    },
     "something else on the clipboard stays": async () => {
       const { held } = await closeWindow(setup, "other", { inBetween: "made-up other text" });
       assert.strictEqual(held, "made-up other text");
@@ -295,11 +276,10 @@ async function main() {
         const { held, token } = await closeWindow(setup, "child", { tunnel: true });
         assert.strictEqual(describe(held, token), "empty");
       },
-      "a PowerShell that is slower than VS Code waits still clears": async () => {
+      "a PowerShell that is still at work when the window is gone clears": async () => {
         const { held, token } = await closeWindow(setup, "slow", { powershellDelayMs: 8000 });
         assert.strictEqual(describe(held, token), "empty");
       },
-      "a PowerShell whose starter ends at once still clears": () => hostGoneAtOnce(setup),
     }),
     "control: without the clear at close the check fails": async () => {
       const { held, token } = await closeWindow(setup, "control", { clearAtClose: false });

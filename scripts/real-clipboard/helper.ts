@@ -16,6 +16,8 @@ import { setUpClearAtClose } from "../../src/utils/systemClipboard";
 /** What one run of the window does, as the driver wrote it */
 interface Plan {
   token: string;
+  /** A token copied before that one, which the closing window must know too */
+  earlierToken?: string;
   /** False switches the clear at close off, to see the check fail without it */
   clearAtClose: boolean;
   /** Start a quick tunnel, so that the shutdown has a child process to stop */
@@ -36,7 +38,7 @@ function slowPowershell(delayMs: number): void {
   const childProcess = require("child_process");
   const spawn = childProcess.spawn;
   childProcess.spawn = (file: string, args: string[], options: object) => {
-    if (file.endsWith("powershell.exe") && args.includes("-STA")) {
+    if (args.includes("-STA")) {
       const script = `Start-Sleep -Milliseconds ${delayMs}; ${args[args.length - 1]}`;
       note("powershell delayed");
       return spawn(file, [...args.slice(0, -1), script], options);
@@ -78,7 +80,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       childPid = manager?.listOwnedTunnels("quick").find((record) => record.tunnelId === tunnel?.tunnelId)?.pid;
     }
 
-    await copyTokenToClipboard(plan.token, new TokenAuditService(context));
+    const audit = new TokenAuditService(context);
+    if (plan.earlierToken) {
+      await copyTokenToClipboard(plan.earlierToken, audit);
+    }
+    await copyTokenToClipboard(plan.token, audit);
     const ready = { pid: process.pid, childPid, copiedAt: Date.now(), message: Messages.TOKEN_COPIED };
     fs.writeFileSync(path.join(folder, "ready.tmp"), JSON.stringify(ready));
     fs.renameSync(path.join(folder, "ready.tmp"), path.join(folder, "ready.json"));

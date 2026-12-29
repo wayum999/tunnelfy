@@ -1,0 +1,41 @@
+name: Real clipboard
+
+# Tries the clearing of a copied token in a real VS Code window on Windows and macOS: copy, close
+# the window, read the clipboard from outside VS Code. A maintainer starts it on purpose by pushing
+# a branch under real-clipboard/; no ordinary push or pull request runs it. See
+# _DEV/DEVELOPMENT_README.md.
+on:
+  push:
+    branches: ["real-clipboard/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  real-clipboard:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # The last line makes a run that ended early, or ran no scenario, a failure
+      - name: Copy a made-up token, close the window and read the clipboard
+        shell: bash
+        run: |
+          set -o pipefail
+          node scripts/real-clipboard/driver.js 2>&1 | tee real-clipboard.log
+          grep -q "real-clipboard: PASSED" real-clipboard.log

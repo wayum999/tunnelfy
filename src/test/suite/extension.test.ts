@@ -409,10 +409,19 @@ suite("Get Started: the stored profile and the link", () => {
   teardown(async () => {
     if (context) {
       // The shared logger's output channel outlives this activation
-      const logChannel = (Logger.getInstance() as unknown as { outputChannel: unknown }).outputChannel;
-      context.subscriptions.filter((item) => item !== logChannel).forEach((item) => item.dispose());
+      const logger = Logger.getInstance() as unknown as { outputChannel: unknown; fileStream: fs.WriteStream | null };
+      context.subscriptions.filter((item) => item !== logger.outputChannel).forEach((item) => item.dispose());
       context = undefined;
       await deactivate();
+      // Its log file does not: it is opened late, and must be closed before its folder is removed
+      const stream = logger.fileStream;
+      logger.fileStream = null;
+      if (stream && !stream.closed) {
+        await new Promise((resolve) => {
+          stream.once("close", resolve);
+          stream.end();
+        });
+      }
     }
     if (folder) {
       fs.rmSync(folder, { recursive: true, force: true });

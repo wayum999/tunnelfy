@@ -851,7 +851,11 @@ suite("Tunnel commands", () => {
       sandbox.restore();
       quickTunnels.dispose();
       registry.dispose();
+      // Stopping a tunnel opens its log again. A file still being opened would appear in the folder
+      // while it is removed
+      const logs: fs.WriteStream[] = [...(manager as any).tunnelLogger.activeStreams.values()];
       manager.dispose();
+      await Promise.all(logs.map((log) => log.closed || new Promise((resolve) => log.once("close", resolve))));
       fs.rmSync(folder, { recursive: true, force: true });
     });
 

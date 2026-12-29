@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 320">
+  <rect x="40" y="128" width="96" height="66" rx="6" fill="none" stroke="var(--vscode-foreground)" stroke-width="3"/>
+  <path d="M26 206 H150" fill="none" stroke="var(--vscode-foreground)" stroke-width="3" stroke-linecap="round"/>
+
+  <path d="M158 167 H178 M170 159 L178 167 L170 175" fill="none" stroke="var(--vscode-textLink-foreground)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <path d="M212 194 H270 C285 194 294 184 294 172 C294 160 284 152 273 152 C270 137 257 128 242 128 C228 128 216 137 213 150 C199 150 188 159 188 172 C188 185 198 194 212 194 Z" fill="none" stroke="var(--vscode-textLink-foreground)" stroke-width="3" stroke-linejoin="round"/>
+
+  <path d="M302 167 H324 M316 159 L324 167 L316 175" fill="none" stroke="var(--vscode-textLink-foreground)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <rect x="334" y="124" width="112" height="84" rx="6" fill="none" stroke="var(--vscode-foreground)" stroke-width="3"/>
+  <path d="M334 146 H446" fill="none" stroke="var(--vscode-foreground)" stroke-width="3"/>
+  <circle cx="345" cy="135" r="3" fill="var(--vscode-foreground)"/>
+  <circle cx="356" cy="135" r="3" fill="var(--vscode-foreground)"/>
+  <circle cx="367" cy="135" r="3" fill="var(--vscode-foreground)"/>
+  <path d="M350 166 H430 M350 186 H406" fill="none" stroke="var(--vscode-foreground)" stroke-width="3" stroke-linecap="round"/>
+
+  <text x="88" y="246" fill="var(--vscode-foreground)" font-family="var(--vscode-font-family)" font-size="22" text-anchor="middle">Your computer</text>
+  <text x="241" y="104" fill="var(--vscode-foreground)" font-family="var(--vscode-font-family)" font-size="22" text-anchor="middle">Cloudflare</text>
+  <text x="388" y="246" fill="var(--vscode-foreground)" font-family="var(--vscode-font-family)" font-size="22" text-anchor="middle">Public address</text>
+</svg>

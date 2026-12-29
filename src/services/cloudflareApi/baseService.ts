@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import { Logger, LogComponent } from "../../utils/logger";
+import { Messages } from "../../utils/messages";
 import { ProfileManager } from "../profileManager";
 import { CloudflareApiResponse, CloudflareAccount } from "./types";
 
@@ -77,7 +78,7 @@ export class BaseCloudflareService {
     // Don't use cached API key, always get from current profile
     const activeProfile = await this.profileManager.getActiveProfile();
     if (!activeProfile) {
-      throw new Error("No active profile found");
+      throw new Error(Messages.NO_ACTIVE_PROFILE);
     }
 
     const apiKey = await this.profileManager.getProfileApiKey(activeProfile);
@@ -98,7 +99,7 @@ export class BaseCloudflareService {
     // Don't use cached account ID, always get from current profile
     const activeProfile = await this.profileManager.getActiveProfile();
     if (!activeProfile) {
-      throw new Error("No active profile found");
+      throw new Error(Messages.NO_ACTIVE_PROFILE);
     }
 
     try {

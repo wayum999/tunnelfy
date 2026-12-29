@@ -1,6 +1,7 @@
 /** What a quick tunnel is given once it has an address: the ready message, the copy, Open and the QR code */
 import * as vscode from "vscode";
 import type { QuickTunnelResult, TunnelManager } from "../services/cloudflared";
+import { stepReached } from "../services/walkthroughProgress";
 import { isTokenOnClipboard } from "../utils/clipboard";
 import { Logger, LogComponent } from "../utils/logger";
 import { Messages } from "../utils/messages";
@@ -61,7 +62,9 @@ export async function openQuickTunnel(
   }
   if (!opened) {
     await Messages.showInfo(Messages.QUICK_TUNNEL_NOT_OPENED(tunnel.tunnelUrl));
+    return;
   }
+  stepReached("openAddress");
 }
 
 /**
@@ -76,7 +79,9 @@ export async function showQuickTunnelQr(
   const tunnel = (await tunnels.getQuickTunnels()).find((listed) => listed.tunnelId === tunnelId);
   if (!tunnel || !panels.show(tunnel)) {
     await Messages.showInfo(Messages.QUICK_TUNNEL_GONE);
+    return;
   }
+  stepReached("openAddress");
 }
 
 /**
@@ -104,6 +109,9 @@ export async function announceQuickTunnel(
   if (how === "exited" || state === "exited") {
     await Messages.showError(Messages.QUICK_TUNNEL_ENDED_EARLY(name));
     return;
+  }
+  if (how === "connected") {
+    stepReached("quickTunnel");
   }
   const outcome = obstacle ?? (await copy(tunnelUrl));
   const running =

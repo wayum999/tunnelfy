@@ -78,6 +78,8 @@ Tunnelfy is an independent open-source project. It is not made by, affiliated wi
 
 ## Getting Started
 
+Tunnelfy has a walkthrough, **Get started with Tunnelfy**, that goes from a quick tunnel, which needs no Cloudflare account, to a profile, a permanent tunnel and service files. Open it with the **Get started** link in the Profiles or Quick Tunnels view while that view is empty, or run **Welcome: Open Walkthrough** from the Command Palette and choose it.
+
 ### 1. Install the Extension
 
 1. Open VS Code
@@ -124,6 +126,7 @@ Stop your tunnels, then delete the `cloudflared` folder inside that storage fold
    5. Selecting the following permissions:
    - Account: Account Settings: Read
    - Account: Cloudflare Tunnel: Edit
+   - Zone: Zone: Read
    - Zone: DNS: Edit
    6. Client IP Address Filtering (OPTIONAL but recommended):
    - Operator: Is in
@@ -380,7 +383,7 @@ To copy the URL of a quick tunnel, click its row in the Quick Tunnels list or us
 
 1. **Invalid API Key**
 
-   - Make sure your API key has the correct permissions (Cloudflare Tunnel:Edit)
+   - Make sure your API key has all the permissions listed in [Create a Profile](#3-create-a-profile)
    - Verify the API key is still active in your Cloudflare dashboard
    - Try creating a new API key if issues persist
 

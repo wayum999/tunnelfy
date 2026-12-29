@@ -357,6 +357,32 @@ suite("Listening ports: which ones are offered", () => {
     });
   }
 
+  for (const folder of ["vscode-server", "vscode-server-insiders"]) {
+    test(`no port of the VS Code a dev container runs from /vscode/${folder}`, () => {
+      const path = `/vscode/${folder}/bin/linux-x64/abc/node`;
+
+      assert.deepStrictEqual(ports([{ ...listener(3000, "node"), path }]), []);
+    });
+  }
+
+  test("the user's own node in a folder called vscode-server is offered", () => {
+    const paths = [
+      "/home/someone/vscode-server/node",
+      "/home/someone/vscode/vscode-server/node",
+      "/vscode/my-app/vscode-server/node",
+    ];
+    const listeners = paths.map((path, i) => ({ ...listener(3000 + i, "node"), path }));
+
+    assert.deepStrictEqual(ports(listeners), [3000, 3001, 3002]);
+  });
+
+  // Debian and Ubuntu start these servers through a link, so this is the name the system gives
+  for (const program of ["redis-check-rdb", "valkey-check-rdb"]) {
+    test(`no port of ${program}`, () => {
+      assert.deepStrictEqual(ports([listener(6380, program)]), []);
+    });
+  }
+
   test("each port once, in ascending order, with a program's name if any listener has one", () => {
     const listeners = [
       listener(8080),

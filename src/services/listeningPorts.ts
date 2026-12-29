@@ -77,7 +77,8 @@ const NOT_OFFERED_PROGRAMS = new Set(
   [
     "cloudflared", "sshd", "ssh", "dropbear", "telnetd", "xrdp", "xrdp-sesman", "Xvnc", "x11vnc",
     "screensharingd", "ARDAgent", "mysqld", "mariadbd", "postgres", "postmaster", "mongod", "mongos",
-    "redis-server", "valkey-server", "memcached", "sqlservr", "influxd", "etcd", "master", "exim4",
+    // Debian and Ubuntu start Redis and Valkey through a link to the "check-rdb" program
+    "redis-server", "valkey-server", "redis-check-rdb", "valkey-check-rdb", "memcached", "sqlservr", "influxd", "etcd", "master", "exim4",
     "dovecot", "smbd", "nmbd", "systemd", "systemd-resolved", "dnsmasq", "named", "rpcbind", "cupsd",
     "svchost", "lsass", "wininit", "services", "spoolsv", "dockerd", "containerd", "tailscaled",
     "rapportd", "ControlCenter",
@@ -89,6 +90,12 @@ const EDITOR_PROGRAMS = new Set(["code", "code-insiders", "code - insiders"]);
 const EDITOR_HELPERS = ["code helper", "code - insiders helper"];
 /** The folders a remote VS Code runs from on Linux */
 const EDITOR_SERVER_FOLDERS = [".vscode-server", ".vscode-server-insiders"];
+/** Where a dev container has them; a folder of the same name anywhere else is the user's own */
+const CONTAINER_SERVER_PATHS = ["/vscode/vscode-server/", "/vscode/vscode-server-insiders/"];
+
+const runsFromEditorServer = (file: string) =>
+  file.split("/").some((folder) => EDITOR_SERVER_FOLDERS.includes(folder)) ||
+  CONTAINER_SERVER_PATHS.some((start) => file.startsWith(start));
 
 /** A Python debugger's port; other programs on it are offered */
 const PYTHON_DEBUGGER_PORT = 5678;
@@ -192,7 +199,7 @@ function rulesOutItsPort(listener: Listener, ownPids: ReadonlySet<number>): bool
   if (listener.pid !== undefined && ownPids.has(listener.pid)) {
     return true;
   }
-  if (listener.path?.split("/").some((folder) => EDITOR_SERVER_FOLDERS.includes(folder))) {
+  if (listener.path !== undefined && runsFromEditorServer(listener.path)) {
     return true;
   }
   const name = listener.program?.toLowerCase().replace(/\.exe$/, "");

@@ -96,8 +96,9 @@ export function pickAddress(search: Promise<readonly ListeningPort[]>): Promise<
     box.onDidChangeValue(list);
     box.onDidAccept(() => {
       const [picked] = box.selectedItems;
-      // Nothing is picked while the window has no entry to pick: then the text decides. A filler,
-      // which Enter from an older list can pick, has no value
+      // While the window has no entry to pick, the text decides, but only if nothing was picked
+      // before: an older pick stays selected, and having no value, it makes Enter do nothing. A
+      // filler, which Enter from an older list can pick, has no value either
       const value = picked ? picked.value : readLocalAddress(box.value);
       if (value !== undefined) {
         end(value);

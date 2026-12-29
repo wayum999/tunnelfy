@@ -9,7 +9,10 @@ import * as path from "path";
 
 /** How long a shutdown waits for the tools; VS Code itself allows 5 seconds */
 export const CLOSE_WAIT_MS = 4000;
-/** How long one tool may run; longer than the wait, for a slow start that outlives the wait */
+/**
+ * How long one tool may run; longer than the wait, for a slow start that outlives the wait. On
+ * Windows the limit ends cmd.exe only, and PowerShell goes on until it is done.
+ */
 export const TOOL_TIMEOUT_MS = 10000;
 
 const PBPASTE = "/usr/bin/pbpaste";

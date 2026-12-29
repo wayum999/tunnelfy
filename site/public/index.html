@@ -175,7 +175,7 @@ ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate --url http://localho
         <li>Your API token is kept in VS Code's secret storage.</li>
         <li>Tunnel tokens are fetched from Cloudflare when needed and written only to files you ask for. A running tunnel gets its token through an environment variable, not on the command line.</li>
         <li>Generating a Docker Compose or systemd setup writes the tunnel token to an <code>.env</code> file in your open folder. On Linux and macOS only your user can read it. In a Git repository Tunnelfy offers to add it to <code>.gitignore</code>. With no folder open, the files open unsaved in the editor.</li>
-        <li>Copy Token warns you first, then clears the clipboard after 30 seconds if it still holds the token. Keep the window open until then, because closing or reloading it cancels the clearing.</li>
+        <li>Copy Token warns you first, then clears the clipboard after 30 seconds if it still holds the token; a local window on macOS and Windows also clears it when you close the window, and anywhere else you should keep the window open until then.</li>
       </ul>
     </section>
 

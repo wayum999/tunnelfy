@@ -20,7 +20,7 @@ import {
 } from "../../utils/clipboard";
 import * as systemClipboard from "../../utils/systemClipboard";
 import { CLOSE_WAIT_MS, ClipboardWindow, setUpClearAtClose } from "../../utils/systemClipboard";
-import { Logger } from "../../utils/logger";
+import { LogComponent, Logger } from "../../utils/logger";
 import { Messages } from "../../utils/messages";
 import { TestExtensionContext, TestMemento } from "./testUtils";
 
@@ -220,6 +220,26 @@ suite("A copied token when its window closes (TUNNEL-97)", () => {
 
       assert.match(log(), /no answer within 4000 ms/);
       assert.strictEqual(tools.started[0].options.timeout, 10000);
+    });
+
+    test("with the Output panel already cut off, a failed clear ends and reaches the log file", async () => {
+      // As VS Code leaves the panel while a window closes
+      const gone = () => {
+        throw new Error("Channel has been closed");
+      };
+      const written: string[] = [];
+      const logger = Logger.getInstance() as any;
+      sandbox.stub(logger, "outputChannel").value({ appendLine: gone, show: gone, dispose: () => undefined });
+      sandbox.stub(logger, "fileStream").value({ write: (line: string) => written.push(line), end: () => undefined });
+      await copy();
+      tools.ending = 1;
+
+      await close();
+      Logger.getInstance().info(LogComponent.TOKEN, "made-up note");
+      Logger.getInstance().error(LogComponent.TOKEN, "made-up failure");
+
+      assert.match(written.join(""), /Could not clear the token from the clipboard at close: pbpaste ended with code 1/);
+      assert.match(written.join(""), /made-up note[\s\S]*made-up failure/);
     });
 
     test("both messages say that closing the window clears it", () => {

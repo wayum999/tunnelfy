@@ -35,6 +35,7 @@
   - [Modifying Tunnel Behavior](#modifying-tunnel-behavior)
   - [Changing the Tested cloudflared Version](#changing-the-tested-cloudflared-version)
   - [The Real Download Job](#the-real-download-job)
+  - [The Real Clipboard Job](#the-real-clipboard-job)
 - [Troubleshooting Development](#troubleshooting-development)
   - [Common Issues](#common-issues)
   - [Debugging Tips](#debugging-tips)
@@ -193,7 +194,7 @@ The extension implements a comprehensive security system for handling sensitive 
 
    - Secure storage using VSCode's secrets API
    - AES-256-GCM encryption for in-memory tokens
-   - Auto-clearing clipboard after 30 seconds
+   - Auto-clearing clipboard after 30 seconds, or when the window closes (local windows on macOS and Windows). Elsewhere, and after a crash, the next start of Tunnelfy clears a tunnel token up to 10 minutes after the copy
    - Rate limiting and lockout after failed attempts
    - Full audit trail of all token operations
 
@@ -826,6 +827,19 @@ The suite can also be run on your own machine, after `npm run compile && npm run
 ```bash
 TUNNELFY_REAL_DOWNLOAD=1 TUNNELFY_NETWORK_TESTS=1 npx vscode-test --run out/test/test/suite/realDownload.test.js
 ```
+
+### The real clipboard job
+
+VS Code cuts an extension off from its API before it runs `deactivate()`, so `vscode.env.clipboard` does nothing while a window closes, and a test with a stand-in clipboard cannot show what really happens. `.github/workflows/real-clipboard.yml` tries it on `windows-latest` and `macos-latest`. It runs `scripts/real-clipboard/driver.js`, which opens a real VS Code window with `scripts/real-clipboard/helper.ts` as the extension: Tunnelfy's own activation, copy and shutdown, with the warning dialog answered for it. The window copies a made-up token and closes before the 30 seconds are over, and the driver reads the clipboard from outside VS Code. One run has the clear at close switched off, to show that the check can fail.
+
+**To start it,** push the commit to be tried to a branch under `real-clipboard/`, and delete the branch afterwards:
+
+```bash
+git push origin HEAD:real-clipboard/<name>
+git push origin --delete real-clipboard/<name>
+```
+
+The log ends with `real-clipboard: PASSED`; without that line the job fails. The job cannot show how the clipboard history of Windows, a clipboard manager or a user's own macOS privacy settings behave. The driver uses the clipboard of the machine it runs on, so do not run it while you work there.
 
 ## Troubleshooting Development
 

@@ -1199,13 +1199,13 @@ suite("A button pressed before what it needs says what comes first", () => {
     assert.strictEqual(fetch.callCount, 0);
   });
 
-  test("Generate Service with no tunnel to choose names the commands that make one", async () => {
+  test("Generate Service with no tunnel to choose names the command that makes one", async () => {
     await commands["tunnelfy.generateService"]();
 
     assert.deepStrictEqual(shown(), [
       [
         "info",
-        "No tunnels available. Create a profile and then a tunnel, with Tunnelfy: Create Profile and Tunnelfy: Create Tunnel.",
+        "No tunnels available. Create one with Tunnelfy: Create Tunnel. If no profile is active, create or choose one first.",
       ],
     ]);
     assert.strictEqual(fetch.callCount, 0);

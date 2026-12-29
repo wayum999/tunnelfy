@@ -63,7 +63,7 @@ export class Messages {
   static readonly NO_TUNNEL_URL = "No tunnel URL available";
   static readonly TUNNELS_REFRESHED = "Tunnel list has been refreshed.";
   static readonly NO_TUNNELS_FOR_SERVICE =
-    "No tunnels available. Create a profile and then a tunnel, with Tunnelfy: Create Profile and Tunnelfy: Create Tunnel.";
+    "No tunnels available. Create one with Tunnelfy: Create Tunnel. If no profile is active, create or choose one first.";
   static readonly TUNNEL_LIST_FAILED = (error: unknown) =>
     failed("Could not load tunnels from Cloudflare", error);
   static readonly ERROR_REFRESH_TUNNELS = (error: unknown) =>

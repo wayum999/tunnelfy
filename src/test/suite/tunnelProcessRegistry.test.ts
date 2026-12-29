@@ -1,4 +1,5 @@
 import * as assert from "assert";
+import * as sinon from "sinon";
 import {
   TunnelProcessRegistry,
   TunnelAlreadyRunningError,
@@ -134,6 +135,21 @@ suite("TunnelProcessRegistry Test Suite", () => {
       assert.strictEqual(registry.isOwned("t1"), true);
       assert.strictEqual(registry.isAdopted("t1"), false);
       assert.deepStrictEqual(events.map((e) => e.type), ["start"]);
+    });
+
+    test("records the target without its password, and starts the child as asked (TUNNEL-117)", async () => {
+      const target = "http://admin:made-up-recorded@localhost:8080";
+      const args = ["tunnel", "--url", target, "run"];
+
+      const owned = await registry.start(request("t1", { target, args }));
+      await registry.flush();
+
+      const clean = "http://[redacted]@localhost:8080";
+      assert.deepStrictEqual(spawn.children[0].args, args);
+      assert.strictEqual(owned.record.target, clean);
+      assert.deepStrictEqual(registry.list().map((r) => r.target), [clean]);
+      assert.deepStrictEqual(persisted().map((r) => r.target), [clean]);
+      assert.ok(!JSON.stringify([persisted(), events, lines]).includes("made-up-recorded"));
     });
 
     test("forwards stdout and stderr chunks to onOutput", async () => {
@@ -598,6 +614,77 @@ suite("TunnelProcessRegistry Test Suite", () => {
           ownerStartedAt: HOST_B_START,
         },
       ]);
+    });
+
+    // Records that earlier versions wrote, with the password in them
+    const oldRecord = (tunnelId: string, pid: number, owner: Partial<OwnedTunnelRecord> = {}) => ({
+      tunnelId, pid, startedAt: START, kind: "named" as const,
+      target: "http://admin:made-up-old@localhost:8080", ...owner,
+    });
+
+    test("an adopted record from an earlier version is shown and saved without its password (TUNNEL-117)", async () => {
+      await memento.update(OWNED_TUNNELS_KEY, [oldRecord("legacy", 600)]);
+      probeAnswers.set(600, { state: "alive", executable: "cloudflared", startTimeMs: START });
+
+      await hostB.reconcile();
+      await hostB.flush();
+
+      assert.strictEqual(hostB.isAdopted("legacy"), true);
+      assert.deepStrictEqual(hostB.list().map((r) => r.target), ["http://[redacted]@localhost:8080"]);
+      assert.deepStrictEqual(persisted().map((r) => r.target), ["http://[redacted]@localhost:8080"]);
+    });
+
+    test("an earlier version's password is removed from another window's record too (TUNNEL-117)", async () => {
+      const record = oldRecord("t1", 700, { ownerPid: HOST_PID, ownerStartedAt: HOST_START });
+      await memento.update(OWNED_TUNNELS_KEY, [record]);
+
+      await hostB.reconcile();
+      await hostB.flush();
+
+      assert.strictEqual(hostB.isOwned("t1"), false);
+      assert.deepStrictEqual(persisted(), [{ ...record, target: "http://[redacted]@localhost:8080" }]);
+    });
+
+    for (const [neighbour, others] of [
+      ["a record without one", []],
+      ["entries that are no records", [null, { ...oldRecord("no-pid", 703), pid: "703" }]],
+    ] as const) {
+      test(`a password is removed when its record stands next to ${neighbour} (TUNNEL-117)`, async () => {
+        const clean = { ...oldRecord("clean", 701, { ownerPid: HOST_PID }), target: "http://localhost:3000" };
+        const old = oldRecord("old", 702, { ownerPid: HOST_PID });
+        await memento.update(OWNED_TUNNELS_KEY, [...others, clean, old]);
+
+        const loaded = await hostB.load();
+
+        const expected = [clean, { ...old, target: "http://[redacted]@localhost:8080" }];
+        assert.deepStrictEqual(loaded, expected);
+        assert.deepStrictEqual(persisted(), expected);
+        assert.ok(!JSON.stringify(hostBLines).includes("made-up-old"), JSON.stringify(hostBLines));
+      });
+    }
+
+    test("records without a password are not written again at the next start (TUNNEL-117)", async () => {
+      await memento.update(OWNED_TUNNELS_KEY, [oldRecord("t1", 700, { ownerPid: HOST_PID })]);
+      await hostB.load();
+      const update = sinon.spy(memento, "update");
+
+      const next = makeHostB();
+      await next.load();
+      next.dispose();
+
+      assert.strictEqual(update.callCount, 0);
+    });
+
+    test("the clean-up keeps a record that is added while it runs (TUNNEL-117)", async () => {
+      const old = oldRecord("old", 702, { ownerPid: HOST_PID });
+      const added = { ...oldRecord("added", 704, { ownerPid: HOST_PID }), target: "http://localhost:3000" };
+      await memento.update(OWNED_TUNNELS_KEY, [old]);
+
+      const loading = hostB.load();
+      await memento.update(OWNED_TUNNELS_KEY, [old, added]);
+      await loading;
+
+      assert.deepStrictEqual(persisted().map((r) => r.tunnelId), ["old", "added"]);
     });
 
     test("an owner probe that is inconclusive leaves the record alone and unclaimed", async () => {

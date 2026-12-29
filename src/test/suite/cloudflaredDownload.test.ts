@@ -322,10 +322,11 @@ suite("cloudflared download", () => {
   });
 
   test("has closed the file by the time it fails, so the caller can remove it", async () => {
-    const attempts: [object, (stream: PassThrough) => void][] = [
-      [{}, (stream) => stream.end(Buffer.concat([BODY, BODY]))],
-      [{}, (stream) => stream.end(BODY.subarray(0, 5))],
-      [{ signal: AbortSignal.timeout(50) }, (stream) => stream.write(BODY.subarray(0, 5))],
+    // The 50 ms start with their own attempt: begun here, they can be over before its file is opened
+    const attempts: [() => object, (stream: PassThrough) => void][] = [
+      [() => ({}), (stream) => stream.end(Buffer.concat([BODY, BODY]))],
+      [() => ({}), (stream) => stream.end(BODY.subarray(0, 5))],
+      [() => ({ signal: AbortSignal.timeout(50) }), (stream) => stream.write(BODY.subarray(0, 5))],
     ];
     for (const [deps, body] of attempts) {
       let file: fs.WriteStream | undefined;
@@ -333,7 +334,7 @@ suite("cloudflared download", () => {
         (file = fs.createWriteStream(name, options));
       fs.rmSync(target, { force: true });
 
-      await assert.rejects(fetch(fakeGet(response(200, body)).get, { ...deps, createWriteStream }));
+      await assert.rejects(fetch(fakeGet(response(200, body)).get, { ...deps(), createWriteStream }));
 
       assert.strictEqual(file?.closed, true);
     }

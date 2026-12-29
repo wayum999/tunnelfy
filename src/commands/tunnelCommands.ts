@@ -14,7 +14,7 @@ import { checkAndPromptCloudflared } from "../utils/cloudflaredUtils";
 import { ServiceGenerator, ServiceType } from "../services/serviceGenerator";
 import { tunnelNameError } from "../services/serviceFiles";
 import { UserCancelledError } from "../utils/errors";
-import { rememberUrlPassword } from "../utils/secrets";
+import { addressWithoutPassword, rememberUrlPassword } from "../utils/secrets";
 import { readLocalAddress } from "../services/localAddress";
 import { stepReached } from "../services/walkthroughProgress";
 
@@ -92,7 +92,7 @@ export async function ownedTunnelStopItems(
     return {
       label: name,
       description: `ID: ${record.tunnelId}`,
-      detail: `Target: ${record.target}`,
+      detail: `Target: ${addressWithoutPassword(record.target)}`,
       tunnelId: record.tunnelId,
       name,
     };
@@ -513,7 +513,7 @@ export function registerTunnelCommands(
             Messages.TUNNEL_STARTED(
               tunnelToStart.label,
               hostname,
-              targetUrl,
+              addressWithoutPassword(targetUrl),
             ),
           );
         } catch (error) {

@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import * as cp from "child_process";
 import { Logger, LogComponent } from "../../utils/logger";
+import { addressWithoutPassword } from "../../utils/secrets";
 import {
   probe as defaultProbe,
   ProbeFn,
@@ -34,7 +35,7 @@ export interface OwnedTunnelRecord {
   /** Epoch ms taken when the spawn event fired */
   startedAt: number;
   kind: TunnelKind;
-  /** Local origin, e.g. http://localhost:8080 */
+  /** Local origin, e.g. http://localhost:8080, without its user name and password */
   target: string;
   /**
    * Pid of the extension host (VS Code window) that owns the tunnel. Absent on records
@@ -183,14 +184,17 @@ function isOwnedTunnelRecord(value: unknown): value is OwnedTunnelRecord {
   );
 }
 
-/** Copies only the record fields, so nothing else can ride along into globalState. */
+/**
+ * Copies only the record fields, so nothing else can ride along into globalState, and leaves the
+ * password of the target behind: every record that is kept or given out passes through here.
+ */
 function toRecord(r: OwnedTunnelRecord): OwnedTunnelRecord {
   const record: OwnedTunnelRecord = {
     tunnelId: r.tunnelId,
     pid: r.pid,
     startedAt: r.startedAt,
     kind: r.kind,
-    target: r.target,
+    target: addressWithoutPassword(r.target),
   };
   if (r.ownerPid !== undefined) {
     record.ownerPid = r.ownerPid;
@@ -500,7 +504,7 @@ export class TunnelProcessRegistry implements vscode.Disposable {
         this._onDidChange.fire({
           type: "start",
           tunnelId,
-          message: `Tunnel started for ${req.target}`,
+          message: `Tunnel started for ${entry.record.target}`,
           kind: req.kind,
           adopted: false,
         });
@@ -974,19 +978,24 @@ export class TunnelProcessRegistry implements vscode.Disposable {
   }
 
   /**
-   * Reads the persisted records, discarding malformed entries (and rewriting the key
-   * without them). The warning never includes record contents.
+   * Reads the persisted records, discarding malformed entries, and rewrites the key without them
+   * and without any password an earlier version recorded. The warning never includes record
+   * contents.
    */
   async load(): Promise<OwnedTunnelRecord[]> {
-    const { valid, discarded } = this.readPersisted();
+    const { valid, discarded, unclean } = this.readPersisted();
     if (discarded > 0) {
       this.logger.warn(LogComponent.TUNNEL, `Discarded ${discarded} malformed owned-tunnel record(s)`);
-      await this.persist(() => valid);
+    }
+    if (discarded > 0 || unclean) {
+      // What is written is what is read: without the malformed entries and the passwords
+      await this.persist((records) => records);
     }
     return valid;
   }
 
-  private readPersisted(): { valid: OwnedTunnelRecord[]; discarded: number } {
+  /** `unclean` when a record is stored with a password */
+  private readPersisted(): { valid: OwnedTunnelRecord[]; discarded: number; unclean?: boolean } {
     const value = this.memento.get<unknown>(OWNED_TUNNELS_KEY);
     if (value === undefined || value === null) {
       return { valid: [], discarded: 0 };
@@ -994,8 +1003,10 @@ export class TunnelProcessRegistry implements vscode.Disposable {
     if (!Array.isArray(value)) {
       return { valid: [], discarded: 1 };
     }
-    const valid = value.filter(isOwnedTunnelRecord).map(toRecord);
-    return { valid, discarded: value.length - valid.length };
+    const stored = value.filter(isOwnedTunnelRecord);
+    const valid = stored.map(toRecord);
+    const unclean = stored.some((record, index) => record.target !== valid[index].target);
+    return { valid, discarded: value.length - valid.length, unclean };
   }
 
   /**

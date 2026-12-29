@@ -2,6 +2,21 @@
 
 All notable changes to the "tunnelfy" extension will be documented in this file.
 
+## [0.3.0] - 2026-12-29
+
+- NEW: If you do not have `cloudflared`, Tunnelfy offers to download it. It gets one tested version from Cloudflare's release page on GitHub, checks it against a checksum built into the extension, and keeps it in Tunnelfy's own storage. A `cloudflared` you installed is still used first, and installing it yourself still works.
+- NEW: When a Tunnelfy update brings a newer tested version, the downloaded copy is replaced without asking, with a message.
+- UPDATED: The command "Show cloudflared Install Instructions" is now "Check for cloudflared", and it can also download `cloudflared`.
+- UPDATED: A `cloudflared` placed by hand in the `bin` folder of Tunnelfy's storage is no longer used. Put it on your `PATH` instead.
+- UPDATED: The message about a missing `cloudflared` no longer has "Do not remind me". The `tunnelfy.checkCloudflared` setting still turns the early check off.
+- FIXED: When a quick tunnel cannot reach Cloudflare, you now get the message that the connection failed. Before, Tunnelfy could announce a running tunnel at `https://api.trycloudflare.com`, which is Cloudflare's own address.
+- FIXED: A quick tunnel that fails to start now shows one error message. Before, you could get no message after typing a URL, or two after typing a port number.
+- FIXED: Error messages now say why something failed, or what to try. Before, you saw only a headline such as "An error occurred". A reason that may hold a key or token is left out.
+- FIXED: When the connection to Cloudflare hangs, a quick tunnel now says that it could not connect, not just that an error occurred.
+- FIXED: When a request fails, an API key or tunnel token that the error quotes is no longer written to the Output panel or the log file.
+- FIXED: Pressing Cancel while copying a token or generating a service file no longer shows an error.
+- FIXED: A password in a tunnel's local address is no longer written to the tunnel's log file, the Output panel or `extension.log`. Log files from earlier versions are not changed.
+
 ## [0.2.6] - 2026-12-28
 
 - FIXED: Tunnels on Mac and Linux no longer drop when cloudflared updates itself. On Mac and Linux, a cloudflared you installed by hand no longer updates itself while Tunnelfy runs it, so update it yourself.

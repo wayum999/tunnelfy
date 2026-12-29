@@ -3,6 +3,8 @@ import * as fs from "fs";
 import { TunnelManager } from "./cloudflared";
 import { CloudflareApiService } from "./cloudflareApi";
 import { Logger, LogComponent } from "../utils/logger";
+import { UserCancelledError } from "../utils/errors";
+import { mayHoldSecret } from "../utils/secrets";
 import {
   offerGitignoreEntry,
   resolveInsideWorkspace,
@@ -22,6 +24,20 @@ export class ServiceFileGenerationError extends Error {
     this.name = "ServiceFileGenerationError";
   }
 }
+
+/** What a wrapper says is why it failed, so that the user is told */
+const reasonOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+/**
+ * What failed, and why. The cause stays with it, so the rule for keys and tokens judges both.
+ * A reason that may hold one is left out here, cause and all, so that what failed still reaches
+ * the screen; the caller has logged the reason.
+ */
+const failedBecause = (what: string, error: unknown): ServiceFileGenerationError =>
+  mayHoldSecret(error)
+    ? new ServiceFileGenerationError(what)
+    : new ServiceFileGenerationError(`${what}: ${reasonOf(error)}`, error);
 
 /**
  * Represents the result of generating service files
@@ -68,6 +84,7 @@ export class ServiceGenerator {
    * @param serviceType The type of service to generate (docker or system)
    * @returns The result of the service file generation
    * @throws ServiceFileGenerationError if tunnel token cannot be retrieved or if file operations fail
+   * @throws UserCancelledError if the user says no to generating or to overwriting
    */
   async generateServiceFile(
     tunnelId: string,
@@ -78,7 +95,8 @@ export class ServiceGenerator {
     try {
       const nameError = tunnelNameError(tunnelName);
       if (nameError) {
-        throw new ServiceFileGenerationError(`${nameError}: "${tunnelName}"`);
+        // Without the name: a long one looks like a key, and the rule it broke would be hidden
+        throw new ServiceFileGenerationError(nameError);
       }
 
       // Determine file names and content based on service type
@@ -105,9 +123,7 @@ export class ServiceGenerator {
       );
 
       if (confirmation?.title !== "Generate") {
-        throw new ServiceFileGenerationError(
-          "User cancelled service file generation"
-        );
+        throw new UserCancelledError("User cancelled service file generation");
       }
 
       // Get the tunnel token
@@ -134,10 +150,7 @@ export class ServiceGenerator {
             LogComponent.EXTENSION,
             `Invalid workspace folder: ${error}`,
           );
-          throw new ServiceFileGenerationError(
-            "Invalid workspace folder",
-            error,
-          );
+          throw failedBecause("Invalid workspace folder", error);
         }
 
         // If we have a workspace, create both files there
@@ -157,9 +170,7 @@ export class ServiceGenerator {
             cancelOverwriteButton,
           );
           if (overwrite?.title !== "Overwrite") {
-            throw new ServiceFileGenerationError(
-              "User cancelled overwriting existing files",
-            );
+            throw new UserCancelledError("User cancelled overwriting existing files");
           }
         }
 
@@ -176,10 +187,7 @@ export class ServiceGenerator {
             LogComponent.EXTENSION,
             `Failed to write service files: ${error}`,
           );
-          throw new ServiceFileGenerationError(
-            "Failed to write service files",
-            error,
-          );
+          throw failedBecause("Failed to write service files", error);
         }
 
         // Open only the service file; the env file holds the token
@@ -215,6 +223,9 @@ export class ServiceGenerator {
         };
       }
     } catch (error) {
+      if (error instanceof UserCancelledError) {
+        throw error;
+      }
       this.logger.error(
         LogComponent.EXTENSION,
         `Failed to generate service file: ${error}`,
@@ -222,10 +233,8 @@ export class ServiceGenerator {
       if (error instanceof ServiceFileGenerationError) {
         throw error;
       }
-      throw new ServiceFileGenerationError(
-        `Failed to generate ${serviceType} service file`,
-        error,
-      );
+      // The caller's message already says what failed
+      throw new ServiceFileGenerationError(reasonOf(error), error);
     }
   }
 

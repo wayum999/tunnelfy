@@ -240,14 +240,6 @@ suite("TunnelManager Tests", () => {
     await cleanupTestConfiguration();
   });
 
-  test("checkCloudflared should verify cloudflared installation", async function () {
-    const result = await tunnelManager.checkCloudflared();
-    assert.ok(
-      result,
-      "checkCloudflared should return a path when cloudflared is found",
-    );
-  });
-
   test("createTunnel should create a new tunnel", async function () {
     const tunnelName = "test-tunnel";
     const tunnel = await tunnelManager.createTunnel(tunnelName);

@@ -1,0 +1,58 @@
+{
+  "releases": [
+    {
+      "version": "2026.12.2",
+      "publishedAt": "2026-12-17T17:26:42Z",
+      "builds": {
+        "linux-x64": {
+          "asset": "cloudflared-linux-amd64",
+          "size": 40733367,
+          "sha256": "758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2",
+          "programSha256": "758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2"
+        },
+        "linux-ia32": {
+          "asset": "cloudflared-linux-386",
+          "size": 38100524,
+          "sha256": "ebd67ce26bd6853563b4c1d54ab08f9a48dae125a5de07fd3274c9e1dccc85a2",
+          "programSha256": "ebd67ce26bd6853563b4c1d54ab08f9a48dae125a5de07fd3274c9e1dccc85a2"
+        },
+        "linux-arm": {
+          "asset": "cloudflared-linux-armhf",
+          "size": 37465584,
+          "sha256": "b27d4805874a1731e11ef0830a586e3bc522fd17530c3feecc897897fcb6d7ab",
+          "programSha256": "b27d4805874a1731e11ef0830a586e3bc522fd17530c3feecc897897fcb6d7ab"
+        },
+        "linux-arm64": {
+          "asset": "cloudflared-linux-arm64",
+          "size": 38129246,
+          "sha256": "4dcab96c353485a9b7f3919c2762f2875560553469460c821a696b6f16e2d947",
+          "programSha256": "4dcab96c353485a9b7f3919c2762f2875560553469460c821a696b6f16e2d947"
+        },
+        "darwin-x64": {
+          "asset": "cloudflared-darwin-amd64.tgz",
+          "size": 22082726,
+          "sha256": "f64432dc7b116f78f70853900cc2bb2fd8bc2d9b38acd704b23dcdce2cacfa97",
+          "programSha256": "9baf2bba0c2d8e7cf4e78e7a452cd69a045d4c02d4b46e2267d2bb8e5230bbe7"
+        },
+        "darwin-arm64": {
+          "asset": "cloudflared-darwin-arm64.tgz",
+          "size": 20120113,
+          "sha256": "9a01239dc2fbdb1af4b7ea7230db612069ae2e6a2ca4466ee70e18b04b7156e3",
+          "programSha256": "fc141a98e7ea45a691b9c5b72fde614b1e5f17bf4ae3e499084a8da6d6595082"
+        },
+        "win32-x64": {
+          "asset": "cloudflared-windows-amd64.exe",
+          "size": 56006800,
+          "sha256": "6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264",
+          "programSha256": "6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264"
+        },
+        "win32-ia32": {
+          "asset": "cloudflared-windows-386.exe",
+          "size": 38506120,
+          "sha256": "017709a6d7e6bebb1e6691a0e856002a78ba1431531a31495ce85a04c69305b1",
+          "programSha256": "017709a6d7e6bebb1e6691a0e856002a78ba1431531a31495ce85a04c69305b1"
+        }
+      }
+    }
+  ]
+}

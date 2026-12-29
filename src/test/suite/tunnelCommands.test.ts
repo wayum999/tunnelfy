@@ -11,7 +11,39 @@ import { TunnelTreeItem } from "../../views/tunnelTreeView";
 import { QuickTunnelTreeItem } from "../../views/quickTunnelTreeView";
 import { Messages } from "../../utils/messages";
 import { OwnedTunnelRecord } from "../../services/cloudflared";
-import { waitForExtensionActivation } from "./testUtils";
+import { TestExtensionContext, TestMemento, waitForExtensionActivation } from "./testUtils";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { registerTunnelCommands } from "../../commands/tunnelCommands";
+import { registerProfileCommands } from "../../commands/profileCommands";
+import { registerQuickTunnelCommands } from "../../commands/quickTunnelCommands";
+import { QuickTunnelTreeDataProvider } from "../../views/quickTunnelTreeView";
+import { TunnelManager } from "../../services/cloudflared";
+import { CloudflareApiService } from "../../services/cloudflareApi";
+import { ServiceGenerator } from "../../services/serviceGenerator";
+import { TokenAuditService } from "../../services/tokenAuditService";
+import { TunnelProcessRegistry } from "../../services/cloudflared/TunnelProcessRegistry";
+import { requireCloudflared } from "../../utils/cloudflaredUtils";
+import { Logger } from "../../utils/logger";
+import {
+  CloudflaredFixture,
+  CURRENT,
+  fakeWindow,
+  FakeWindow,
+  needsPosix,
+  program,
+  stubCheckCloudflaredSetting,
+} from "./cloudflaredFixture";
+import {
+  createFakeKill,
+  createFakeSpawn,
+  createRecordingLogger,
+  FakeChild,
+  FakeSpawn,
+  LoggedLine,
+  wait,
+} from "./fakeProcess";
 
 suite("Tunnel commands", () => {
   test("generateDockerCompose/generateSystemService pass the tree item's id and name", () => {
@@ -112,6 +144,127 @@ suite("Tunnel commands", () => {
     });
   });
 
+  // The commands of the compiled source, over the real lookup and dialogs, so that what follows a
+  // declined dialog is seen from the command down to the start
+  suite("a declined cloudflared dialog ends the action quietly (2.4)", () => {
+    const offer = Messages.CLOUDFLARED_OFFER(CURRENT, program(CURRENT).length).message;
+    let sandbox: sinon.SinonSandbox;
+    let window: FakeWindow;
+    let fixture: CloudflaredFixture;
+    let spawn: FakeSpawn;
+    let registry: TunnelProcessRegistry;
+    let handlers: Map<string, (...args: unknown[]) => Promise<unknown>>;
+    let quickTunnels: QuickTunnelTreeDataProvider;
+    let manager: TunnelManager;
+    let address: string;
+    let logged: LoggedLine[];
+
+    setup(function () {
+      needsPosix(this);
+      address = "8080";
+      sandbox = sinon.createSandbox();
+      window = fakeWindow(sandbox);
+      fixture = new CloudflaredFixture().install();
+      spawn = createFakeSpawn();
+      const { logger, lines } = createRecordingLogger();
+      logged = lines;
+      registry = new TunnelProcessRegistry({ memento: new TestMemento(), logger, spawn: spawn.spawn });
+
+      handlers = new Map();
+      sandbox.stub(vscode.commands, "registerCommand").callsFake(((id: string, handler: () => Promise<unknown>) => {
+        handlers.set(id, handler);
+        return { dispose: () => undefined };
+      }) as never);
+      sandbox.stub(vscode.window, "createTreeView").returns({ dispose: () => undefined } as never);
+      sandbox.stub(vscode.window, "showInputBox").callsFake(async (options) => {
+        if (options?.prompt === Messages.ADDRESS_INPUT_PROMPT) {
+          return address;
+        }
+        return options?.placeHolder === "myapp" ? "app" : "";
+      });
+      sandbox.stub(vscode.window, "showQuickPick").callsFake((async (items: any[]) => items[0]) as never);
+
+      const context = {
+        subscriptions: [],
+        globalStoragePath: path.join(fixture.root, "state"),
+        globalState: new TestMemento(),
+      } as unknown as vscode.ExtensionContext;
+      const apiService = {
+        listTunnels: async () => [{ id: "tunnel-id", name: "web", connections: [] }],
+        listZones: async () => [{ id: "zone-id", name: "example.com" }],
+        listDnsRecords: async () => [],
+        createCnameRecord: async () => {},
+        getTunnelInfo: async () => ({ id: "tunnel-id", name: "web", account_tag: "account" }),
+        getTunnelToken: async () => "token",
+      } as any;
+      const profileManager = {
+        getActiveProfile: async () => "profile",
+        getProfileAccountId: async () => "account",
+      } as any;
+      manager = new TunnelManager(context, logger, apiService, profileManager, registry, {
+        locate: () => requireCloudflared(logger),
+      });
+      quickTunnels = new QuickTunnelTreeDataProvider(manager);
+      registerTunnelCommands(
+        context,
+        manager,
+        apiService,
+        {} as any,
+        profileManager,
+        { refresh: async () => {} } as any,
+        {} as any,
+        logger,
+      );
+      registerQuickTunnelCommands(context, quickTunnels);
+    });
+
+    teardown(() => {
+      sandbox.restore();
+      quickTunnels.dispose();
+      registry.dispose();
+      manager.dispose();
+      fixture.dispose();
+    });
+
+    for (const [start, commandId, input] of [
+      ["named start", "tunnelfy.startTunnel", "8080"],
+      ["quick start from a port", "tunnelfy.createQuickTunnel", "8080"],
+      ["quick start from a URL", "tunnelfy.createQuickTunnel", "http://localhost:8080"],
+    ]) {
+      for (const checkEarly of [true, false]) {
+        const when = checkEarly ? "at the early check" : "at the start itself";
+        test(`a declined ${start} shows one dialog and no error, ${when}`, async () => {
+          address = input;
+          if (!checkEarly) {
+            stubCheckCloudflaredSetting(sandbox, false);
+          }
+
+          await handlers.get(commandId)!();
+
+          assert.deepStrictEqual(
+            window.shown.map((shown) => shown.message),
+            [offer],
+          );
+          assert.strictEqual(spawn.children.length, 0);
+        });
+      }
+    }
+    // Logger.error opens the Output panel, which after Cancel would be one more error on screen
+    test("a declined dialog is not logged as an error", async () => {
+      stubCheckCloudflaredSetting(sandbox, false);
+      const shared = sandbox.spy(Logger.getInstance(), "error");
+
+      await handlers.get("tunnelfy.startTunnel")!();
+      await handlers.get("tunnelfy.createQuickTunnel")!();
+
+      assert.strictEqual(window.shown.length, 2, "the two starts did not both reach the dialog");
+      assert.deepStrictEqual(
+        [...logged.filter((line) => line.level === "error"), ...shared.args].map((line) => JSON.stringify(line)),
+        [],
+      );
+    });
+  });
+
   // The activated extension runs from its own bundle, so these stub vscode.window,
   // which it shares with the tests, rather than the tests' copy of Messages.
   suite("registered stop commands against the activated extension (3.5, 11.2)", () => {
@@ -163,5 +316,440 @@ suite("Tunnel commands", () => {
       assert.ok(!infos.includes(Messages.QUICK_TUNNEL_STOPPED(undefined, 9)), "claimed a stop");
       assert.deepStrictEqual(warnings, [Messages.QUICK_TUNNEL_NOT_OWNED(9)]);
     });
+
+  });
+
+  // From the command to the screen: a step in between that puts the error in a new one, or shows
+  // it as it is, must not bring the secret back. The values are made up.
+  suite("a secret quoted by an error stays off the screen", () => {
+    const ITEM = new TunnelTreeItem("web", "tunnel-id", "stopped", "local", false);
+    let sandbox: sinon.SinonSandbox;
+    let window: FakeWindow;
+    let api: CloudflareApiService;
+    let commands: Record<string, (...args: unknown[]) => Promise<unknown>>;
+
+    setup(() => {
+      sandbox = sinon.createSandbox();
+      window = fakeWindow(sandbox);
+      window.answer = ({ buttons }) => buttons[0];
+      commands = {};
+      sandbox.stub(vscode.commands, "registerCommand").callsFake(((id: string, handler: () => Promise<unknown>) => {
+        commands[id] = handler;
+        return { dispose: () => undefined };
+      }) as never);
+      sandbox
+        .stub(vscode.window, "showInputBox")
+        .callsFake(async (options) => (options?.password ? "SECRET\nkey" : "8080"));
+
+      const context = { subscriptions: [] } as unknown as vscode.ExtensionContext;
+      const profiles = {
+        getActiveProfile: async () => "profile",
+        getProfileAccountId: async () => "0123456789abcdef0123456789abcdef",
+      } as any;
+      api = new CloudflareApiService(context, profiles);
+      const services = new ServiceGenerator({} as any, api);
+      const { logger } = createRecordingLogger();
+      registerTunnelCommands(context, {} as any, api, {} as any, profiles, {} as any, services, logger);
+      registerProfileCommands(context, profiles, {} as any, {} as any);
+    });
+
+    teardown(() => sandbox.restore());
+
+    function assertOneErrorWithoutSecret(): void {
+      assert.strictEqual(window.shown.filter(({ kind }) => kind === "error").length, 1);
+      assert.ok(!JSON.stringify(window.shown).includes("SECRET"), JSON.stringify(window.shown));
+    }
+
+    const tokenCommands: Array<[string, unknown[]]> = [
+      ["tunnelfy.copyToken", [ITEM]],
+      ["tunnelfy.generateService", ["tunnel-id", "web", "docker"]],
+    ];
+    for (const [command, args] of tokenCommands) {
+      test(`${command}, when the answer with the token is not JSON`, async () => {
+        await api.setApiKey("made-up-key");
+        sandbox.stub(globalThis, "fetch").callsFake(
+          async () => new Response('{"result":SECRETTOKEN}', { headers: { "content-type": "application/json" } }),
+        );
+        await assert.rejects(api.getTunnelToken("tunnel-id"), /SECRET/, "the error does not quote it");
+
+        await commands[command](...args);
+        assertOneErrorWithoutSecret();
+      });
+    }
+
+    test("tunnelfy.createProfile, when the API key cannot be sent", async () => {
+      // Refused before anything is sent
+      await commands["tunnelfy.createProfile"]();
+      assertOneErrorWithoutSecret();
+    });
+  });
+
+  // Through the real commands, with the real service generator (TUNNEL-113)
+  suite("what a failed or cancelled command shows", () => {
+    const ITEM = new TunnelTreeItem("web", "tunnel-id", "stopped", "local", false);
+    const NAME_RULE =
+      "Tunnel name must start with a letter or digit and contain only letters, digits, '.', '-' and '_' " +
+      "(max 63 characters)";
+    let sandbox: sinon.SinonSandbox;
+    let window: FakeWindow;
+    let api: CloudflareApiService;
+    let services: ServiceGenerator;
+    let audit: TokenAuditService;
+    let commands: Record<string, (...args: unknown[]) => Promise<unknown>>;
+    let logged: { error: sinon.SinonSpy; warn: sinon.SinonSpy };
+    let commandLines: LoggedLine[];
+    let folder: string;
+
+    setup(() => {
+      sandbox = sinon.createSandbox();
+      window = fakeWindow(sandbox);
+      // The first button: Continue, Generate or Overwrite
+      window.answer = ({ buttons }) => buttons[0];
+      commands = {};
+      sandbox.stub(vscode.commands, "registerCommand").callsFake(((id: string, handler: () => Promise<unknown>) => {
+        commands[id] = handler;
+        return { dispose: () => undefined };
+      }) as never);
+      sandbox.stub(vscode.window, "showInputBox").resolves("8080");
+      logged = {
+        error: sandbox.spy(Logger.getInstance(), "error"),
+        warn: sandbox.spy(Logger.getInstance(), "warn"),
+      };
+      folder = fs.mkdtempSync(path.join(os.tmpdir(), "tunnelfy-"));
+
+      const context = { subscriptions: [] } as unknown as vscode.ExtensionContext;
+      const profiles = {
+        getActiveProfile: async () => "profile",
+        getProfileAccountId: async () => "0123456789abcdef0123456789abcdef",
+      } as any;
+      api = new CloudflareApiService(context, profiles);
+      sandbox.stub(api, "getTunnelToken").resolves("made-up-token");
+      services = new ServiceGenerator({} as any, api);
+      audit = new TokenAuditService(new TestExtensionContext());
+      const { logger, lines } = createRecordingLogger();
+      commandLines = lines;
+      registerTunnelCommands(context, {} as any, api, audit, profiles, {} as any, services, logger);
+    });
+
+    teardown(() => {
+      sandbox.restore();
+      fs.rmSync(folder, { recursive: true, force: true });
+    });
+
+    const openWorkspace = (dir: string) =>
+      sandbox.stub(services as any, "getWorkspaceFolder").returns({ uri: vscode.Uri.file(dir) });
+
+    const errors = () => window.shown.filter(({ kind }) => kind === "error").map(({ message }) => message);
+
+    const generate = (name = "web") => commands["tunnelfy.generateService"]("tunnel-id", name, "docker");
+
+    test("a service file whose token request fails says why", async () => {
+      (api.getTunnelToken as sinon.SinonStub).rejects(new Error("Authentication error"));
+
+      await generate();
+
+      assert.deepStrictEqual(errors(), ["Failed to generate service file: Authentication error"]);
+    });
+
+    test("a service file that cannot be written says why", async () => {
+      // A folder where the file should go
+      fs.mkdirSync(path.join(folder, "cloudflare.web.env"));
+      openWorkspace(folder);
+
+      await generate();
+
+      assert.strictEqual(errors().length, 1);
+      assert.match(errors()[0], /^Failed to generate service file: Failed to write service files: EISDIR/);
+    });
+
+    test("a service file for a workspace folder that is gone says why", async () => {
+      openWorkspace(path.join(folder, "gone"));
+
+      await generate();
+
+      assert.strictEqual(errors().length, 1);
+      assert.match(errors()[0], /^Failed to generate service file: Invalid workspace folder: .*ENOENT/);
+    });
+
+    // A run of 37 or more characters may be a key, so the reason that quotes this path is withheld
+    const LONG_FOLDER = "my-company-marketing-website-redesign-2026";
+
+    test("a service file that cannot be written says so when the folder has a long name", async () => {
+      const long = path.join(folder, LONG_FOLDER);
+      fs.mkdirSync(path.join(long, "cloudflare.web.env"), { recursive: true });
+      openWorkspace(long);
+
+      await generate();
+
+      assert.deepStrictEqual(errors(), ["Failed to generate service file: Failed to write service files"]);
+    });
+
+    test("a workspace folder with a long name that is gone is said to be invalid", async () => {
+      openWorkspace(path.join(folder, LONG_FOLDER));
+
+      await generate();
+
+      assert.deepStrictEqual(errors(), ["Failed to generate service file: Invalid workspace folder"]);
+    });
+
+    test("a tunnel name that is too long is answered with the rule for names", async () => {
+      await generate("a".repeat(64));
+
+      assert.deepStrictEqual(errors(), [`Failed to generate service file: ${NAME_RULE}`]);
+    });
+
+    /** One question was asked, nothing was shown after it, and nothing was logged as wrong */
+    function assertCancelledQuietly(questions: number): void {
+      assert.strictEqual(window.shown.length, questions, JSON.stringify(window.shown));
+      assert.deepStrictEqual(errors(), []);
+      sinon.assert.notCalled(logged.error);
+      sinon.assert.notCalled(logged.warn);
+      // The commands write to the logger they were given, the services to the shared one
+      assert.deepStrictEqual(commandLines.filter(({ level }) => level === "error" || level === "warn"), []);
+    }
+
+    const noAnswers: Array<[string, FakeWindow["answer"]]> = [
+      ["Cancel", ({ buttons }) => buttons[1]],
+      ["Escape", () => undefined],
+    ];
+    for (const [how, answer] of noAnswers) {
+      test(`${how} to copying a token shows nothing and logs no error`, async () => {
+        window.answer = answer;
+
+        await commands["tunnelfy.copyToken"](ITEM);
+
+        assertCancelledQuietly(1);
+        assert.deepStrictEqual(await audit.getAuditEvents(), []);
+      });
+
+      test(`${how} to generating a service file shows nothing and logs no error`, async () => {
+        window.answer = answer;
+
+        await generate();
+
+        assertCancelledQuietly(1);
+      });
+
+      test(`${how} to overwriting a service file shows nothing, logs no error and writes nothing`, async () => {
+        const existing = path.join(folder, "docker-compose.web.yml");
+        fs.writeFileSync(existing, "mine\n");
+        openWorkspace(folder);
+        window.answer = (shown) => (shown.kind === "warning" ? answer(shown) : shown.buttons[0]);
+
+        await generate();
+
+        assertCancelledQuietly(2);
+        assert.deepStrictEqual(fs.readdirSync(folder), ["docker-compose.web.yml"]);
+        assert.strictEqual(fs.readFileSync(existing, "utf8"), "mine\n");
+      });
+    }
+  });
+
+  // One error message for one failed start, whichever of the two forms was typed (TUNNEL-109)
+  suite("a failed quick tunnel start shows exactly one error", () => {
+    const URL_A = "https://alpha-bravo.trycloudflare.com";
+    const general = (reason: string) => `An error occurred: ${reason}`;
+    const advice = ({ message, detail }: { message: string; detail: string }) => `${message}. ${detail}`;
+    let sandbox: sinon.SinonSandbox;
+    let window: FakeWindow;
+    let spawn: FakeSpawn;
+    let registry: TunnelProcessRegistry;
+    let manager: TunnelManager;
+    let quickTunnels: QuickTunnelTreeDataProvider;
+    let create: () => Promise<unknown>;
+    let address: string;
+    let logged: LoggedLine[];
+
+    setup(() => {
+      sandbox = sinon.createSandbox();
+      window = fakeWindow(sandbox);
+      stubCheckCloudflaredSetting(sandbox, false);
+      spawn = createFakeSpawn();
+      const { logger, lines } = createRecordingLogger();
+      logged = lines;
+      registry = new TunnelProcessRegistry({
+        memento: new TestMemento(),
+        logger,
+        spawn: spawn.spawn,
+        kill: createFakeKill(() => spawn.children).kill,
+        probe: async () => ({ state: "dead" }),
+      });
+      sandbox.stub(vscode.commands, "registerCommand").callsFake(((id: string, handler: () => Promise<unknown>) => {
+        if (id === "tunnelfy.createQuickTunnel") {
+          create = handler;
+        }
+        return { dispose: () => undefined };
+      }) as never);
+      sandbox.stub(vscode.window, "createTreeView").returns({ dispose: () => undefined } as never);
+      sandbox
+        .stub(vscode.window, "showInputBox")
+        .callsFake(async (options) => (options?.prompt === Messages.ADDRESS_INPUT_PROMPT ? address : ""));
+      const context = { subscriptions: [], globalStoragePath: __dirname } as unknown as vscode.ExtensionContext;
+      // A stand-in path: spawn is faked, so nothing is run
+      manager = new TunnelManager(context, logger, {} as any, {} as any, registry, {
+        locate: async () => "cloudflared",
+        quickTunnelUrlTimeoutMs: 200,
+      });
+      sandbox.stub((manager as any).tunnelLogger, "appendOutput");
+      quickTunnels = new QuickTunnelTreeDataProvider(manager);
+      registerQuickTunnelCommands(context, quickTunnels);
+    });
+
+    teardown(async () => {
+      await manager.stopAllOwned(500);
+      sandbox.restore();
+      quickTunnels.dispose();
+      registry.dispose();
+      manager.dispose();
+    });
+
+    /** A line as cloudflared 2026.12.2 logs it */
+    const line = (level: string, text: string) => `2026-12-28T10:00:00Z ${level} ${text}\n`;
+    /** What cloudflared 2026.12.2 logs before it asks for a quick tunnel (quick_tunnel.go) */
+    const INFORMATION =
+      line(
+        "INF",
+        "Thank you for trying Cloudflare Tunnel. Doing so, without a Cloudflare account, is a quick way " +
+          "to experiment and try it out. However, be aware that these account-less Tunnels have no " +
+          "uptime guarantee.",
+      ) + line("INF", "Requesting new quick Tunnel on trycloudflare.com...");
+
+    /** What cloudflared does once it has been started */
+    const printAndExit = (text: string) => (child: FakeChild) => {
+      child.write(text, "stderr");
+      child.exit(1);
+    };
+
+    const failures: Array<{
+      name: string;
+      expected: string;
+      spawnFails?: boolean;
+      then?: (child: FakeChild) => void;
+    }> = [
+      { name: "cloudflared cannot be started", spawnFails: true, expected: general("spawn ENOENT") },
+      { name: "no address arrives in time", expected: general("Timed out waiting for quick tunnel URL") },
+      {
+        name: "there is no connection",
+        then: printAndExit(
+          'failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": dial tcp: no such host\n',
+        ),
+        expected: advice(Messages.QUICK_TUNNEL_CONNECTION_ERROR),
+      },
+      {
+        name: "the request is rate limited (429 Too Many Requests)",
+        then: printAndExit("ERR 429 Too Many Requests\n"),
+        expected: advice(Messages.QUICK_TUNNEL_RATE_LIMIT),
+      },
+      {
+        name: "the request is rate limited (cloudflared 2026.12.2)",
+        then: printAndExit("quick tunnel provisioning failed with status 429\n"),
+        expected: advice(Messages.QUICK_TUNNEL_RATE_LIMIT),
+      },
+      {
+        name: "the port is already in use",
+        then: printAndExit("listen tcp 127.0.0.1:8080: bind: address already in use\n"),
+        expected: advice(Messages.QUICK_TUNNEL_PORT_IN_USE(8080)),
+      },
+      {
+        name: "cloudflared exits without a word",
+        then: (child) => child.exit(1),
+        expected: general("Unknown error occurred"),
+      },
+      {
+        name: "cloudflared exits with any other error",
+        then: printAndExit("something broke\n"),
+        expected: general("something broke"),
+      },
+      {
+        name: "cloudflared is refused, after its information lines",
+        then: printAndExit(`${INFORMATION}quick tunnel provisioning failed with status 403\n`),
+        expected: general("quick tunnel provisioning failed with status 403"),
+      },
+      {
+        name: "cloudflared gets an answer it cannot read, after a warning",
+        then: printAndExit(
+          INFORMATION +
+            line("WRN", "Something to know") +
+            "failed to unmarshal quick Tunnel: invalid character '<' looking for beginning of value\n",
+        ),
+        expected: general("failed to unmarshal quick Tunnel: invalid character '<' looking for beginning of value"),
+      },
+      {
+        name: "cloudflared logs its error and prints no other",
+        then: printAndExit(INFORMATION + line("ERR", "Couldn't start tunnel")),
+        expected: general("Couldn't start tunnel"),
+      },
+      {
+        name: "cloudflared prints information lines only",
+        then: printAndExit(INFORMATION),
+        expected: general(INFORMATION.trim()),
+      },
+      {
+        name: "cloudflared exits right after its address",
+        then: printAndExit(`INF |  ${URL_A}  |\n`),
+        expected: general("Quick tunnel exited right after reporting its URL"),
+      },
+    ];
+
+    test("keeps everything cloudflared printed in the log", async () => {
+      address = "8080";
+      const printed = `${INFORMATION}quick tunnel provisioning failed with status 403\n`;
+
+      const pending = create();
+      for (let i = 0; i < 500 && spawn.children.length === 0; i++) {
+        await wait(10);
+      }
+      await wait(5);
+      printAndExit(printed)(spawn.children[0]);
+      await pending;
+
+      assert.ok(
+        logged.some(({ message }) => message === `Error output from cloudflared:\n${printed}`),
+        JSON.stringify(logged),
+      );
+    });
+
+    test("says on screen why it failed, not only that it did", async () => {
+      address = "8080";
+      spawn.queue.push("error");
+
+      await create();
+
+      // VS Code shows the detail of a message only in a modal dialog
+      const onScreen = window.shown
+        .filter((shown) => shown.kind === "error")
+        .map((shown) => (shown.modal ? `${shown.message} ${shown.detail}` : shown.message));
+      assert.strictEqual(onScreen.length, 1);
+      assert.match(onScreen[0], /spawn ENOENT/);
+    });
+
+    for (const input of ["8080", "http://localhost:8080"]) {
+      for (const { name, spawnFails, then, expected } of failures) {
+        test(`${name}, from ${input}`, async function () {
+          this.timeout(10000);
+          address = input;
+          if (spawnFails) {
+            spawn.queue.push("error");
+          }
+
+          const pending = create();
+          for (let i = 0; i < 500 && spawn.children.length === 0; i++) {
+            await wait(10);
+          }
+          // Let the registry see the spawn event and record the child
+          await wait(5);
+          then?.(spawn.children[0]);
+          await pending;
+
+          assert.deepStrictEqual(
+            window.shown
+              .filter((shown) => shown.kind === "error")
+              .map(({ message, modal }) => ({ message, modal })),
+            [{ message: expected, modal: false }],
+          );
+          assert.deepStrictEqual(manager.listOwnedTunnels(), []);
+        });
+      }
+    }
   });
 });

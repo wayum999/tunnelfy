@@ -15,7 +15,6 @@ import {
   TunnelKind,
   DEFAULT_STOP_TIMEOUT_MS,
 } from './TunnelProcessRegistry';
-import * as util from 'util';
 import { Messages } from '../../utils/messages';
 import { CloudflareTunnel as ApiTunnel } from '../cloudflareApi/types';
 
@@ -30,6 +29,21 @@ export class CloudflaredNotFoundError extends Error {
     this.name = "CloudflaredNotFoundError";
   }
 }
+
+/**
+ * Logs why a start failed. After a declined cloudflared dialog this is only a warning:
+ * an error line opens the Output panel, which would look like one more error.
+ */
+export function logStartFailure(logger: Logger, component: LogComponent, message: string, error: unknown): void {
+  if (error instanceof CloudflaredNotFoundError) {
+    logger.warn(component, message);
+  } else {
+    logger.error(component, message);
+  }
+}
+
+/** A failed start for which the user has already been shown an error message */
+export class ExplainedStartError extends Error {}
 
 /**
  * Interface representing a Cloudflare tunnel's data structure
@@ -90,7 +104,35 @@ export function buildTunnelRunInvocation(
   };
 }
 
-const QUICK_TUNNEL_URL = /https:\/\/[a-zA-Z0-9-]+\.trycloudflare\.com/;
+/**
+ * A quick tunnel's public address in cloudflared's output. api.trycloudflare.com is
+ * Cloudflare's own service, named in the error when a request to it fails, never a tunnel.
+ */
+const QUICK_TUNNEL_URL = /https:\/\/(?!api\.trycloudflare\.com)[a-zA-Z0-9-]+\.trycloudflare\.com/;
+
+/** A line cloudflared logged, with its level. Its final error may follow as a plain line. */
+const CLOUDFLARED_LOG_LINE = /^(?:\d{4}-\d{2}-\d{2}T\S+ )?(DBG|INF|WRN|ERR|FTL|PNC) (.*)$/;
+
+/**
+ * The error in what cloudflared printed before it exited: its plain lines if there are any, else
+ * the lines above information level, else everything it printed.
+ */
+function cloudflaredError(output: string): string {
+  const plain: string[] = [];
+  const serious: string[] = [];
+  for (const line of output.split(/\r?\n/)) {
+    const logged = line.match(CLOUDFLARED_LOG_LINE);
+    if (!logged) {
+      if (line.trim()) {
+        plain.push(line);
+      }
+    } else if (logged[1] !== "DBG" && logged[1] !== "INF") {
+      serious.push(logged[2]);
+    }
+  }
+  const reported = plain.length ? plain : serious;
+  return (reported.length ? reported.join("\n") : output).trim();
+}
 
 /** Types of events that can be emitted by the tunnel manager */
 export type TunnelEventType = "start" | "stop" | "error" | "status";
@@ -128,6 +170,7 @@ export class TunnelManager {
   private readonly announcedQuickTunnels = new Map<string, { tunnelUrl: string; name?: string }>();
   /** Last millisecond used in a quick tunnel id, so two attempts never share an id */
   private lastQuickTunnelMs = 0;
+  private readonly locate: () => Promise<string>;
 
   constructor(
     private context: vscode.ExtensionContext,
@@ -135,8 +178,17 @@ export class TunnelManager {
     private apiService: CloudflareApiService,
     private profileManager: ProfileManager,
     registry?: TunnelProcessRegistry,
-    options: { quickTunnelUrlTimeoutMs?: number } = {},
+    options: {
+      quickTunnelUrlTimeoutMs?: number;
+      /** The cloudflared to run, asked for at each start; without it nothing can be started */
+      locate?: () => Promise<string>;
+    } = {},
   ) {
+    this.locate =
+      options.locate ??
+      (async () => {
+        throw new CloudflaredNotFoundError();
+      });
     this.tunnelLogger = new TunnelLogger(logger, context.globalStoragePath);
     this.tunnelConfig = new TunnelConfig(
       context,
@@ -146,7 +198,8 @@ export class TunnelManager {
     this.registry =
       registry ??
       new TunnelProcessRegistry({ memento: context.globalState, logger });
-    this.quickTunnelUrlTimeoutMs = options.quickTunnelUrlTimeoutMs ?? 15000;
+    // Longer than cloudflared's own 15 second request limit, so that it gives up first and says why
+    this.quickTunnelUrlTimeoutMs = options.quickTunnelUrlTimeoutMs ?? 20000;
     this.registrySubscription = this.registry.onDidChange((event) =>
       this.onRegistryEvent(event),
     );
@@ -275,59 +328,11 @@ export class TunnelManager {
     }
 
   /**
-   * Checks if cloudflared is installed and available
-   * @returns Path to cloudflared executable
-   * @throws Error if cloudflared is not found
+   * The cloudflared to run now. Every start takes its path from here and nowhere else.
+   * @throws CloudflaredNotFoundError if there is none that may be run
    */
-  async checkCloudflared(): Promise<string> {
-    return this.findCloudflaredPath();
-  }
-
-  /**
-   * Locates the cloudflared executable
-   * @returns Path to the cloudflared executable
-   * @throws Error if cloudflared is not found
-   * @private
-   */
-  private async findCloudflaredPath(): Promise<string> {
-    const platform = process.platform;
-    const isWindows = platform === "win32";
-    const cloudflaredName = isWindows ? "cloudflared.exe" : "cloudflared";
-
-    // Check in extension's global storage first
-    const storagePath = path.join(
-      this.context.globalStoragePath,
-      "bin",
-      cloudflaredName,
-    );
-    if (fs.existsSync(storagePath)) {
-      return storagePath;
-    }
-
-    // Check in PATH
-    const which = require("which");
-    try {
-      return await which(cloudflaredName);
-    } catch {
-      // On Linux, check common installation paths
-      if (platform === "linux") {
-        const commonPaths = [
-          '/usr/local/bin/cloudflared',
-          '/usr/bin/cloudflared',
-          '/opt/cloudflared/bin/cloudflared',
-          `${process.env.HOME}/.local/bin/cloudflared`,
-          '/snap/bin/cloudflared'
-        ];
-        
-        for (const checkPath of commonPaths) {
-          if (fs.existsSync(checkPath)) {
-            return checkPath;
-          }
-        }
-      }
-      
-      throw new CloudflaredNotFoundError();
-    }
+  private findCloudflaredPath(): Promise<string> {
+    return this.locate();
   }
 
   /**
@@ -368,6 +373,9 @@ export class TunnelManager {
           }
         }
       }
+
+      // Before anything can log or print the address
+      this.tunnelLogger.protectOutput(tunnelId, targetUrl);
 
       // Get tunnel info first to include name in logs
       const tunnelInfo = await this.apiService.getTunnelInfo(tunnelId);
@@ -428,8 +436,9 @@ export class TunnelManager {
         command: cloudflaredPath,
         args,
         env,
-        onOutput: (chunk) => this.tunnelLogger.appendOutput(tunnelId, chunk),
+        onOutput: (chunk, source) => this.tunnelLogger.appendOutput(tunnelId, chunk, source),
       });
+      this.flushOutputOnClose(tunnelId, owned.child);
 
       await this.tunnelLogger.logTunnelEvent(tunnelId, "started", {
         targetUrl,
@@ -438,7 +447,7 @@ export class TunnelManager {
 
       return owned.child;
     } catch (error) {
-      this.logger.error(LogComponent.TUNNEL, `Failed to run tunnel: ${error}`);
+      logStartFailure(this.logger, LogComponent.TUNNEL, `Failed to run tunnel: ${error}`, error);
       throw error;
     } finally {
       // Once started, the registry's ownership blocks a second start instead
@@ -472,6 +481,11 @@ export class TunnelManager {
    */
   async reconcileOwned(): Promise<void> {
     await this.registry.reconcile();
+  }
+
+  /** Output is over only when the child closes, which can be after it exits */
+  private flushOutputOnClose(tunnelId: string, child: cp.ChildProcess): void {
+    child.once("close", () => this.tunnelLogger.flushOutput(tunnelId));
   }
 
   /**
@@ -617,7 +631,8 @@ export class TunnelManager {
    * @param portOrUrl Local port number or full URL to tunnel (e.g., "http://localhost:8080" or "http://127.0.0.1:3000")
    * @param name Optional name for the tunnel
    * @returns Object containing local and tunnel URLs and the tunnel id
-   * @throws Error if quick tunnel creation fails; the attempt's own child is stopped first
+   * @throws Error if quick tunnel creation fails; the attempt's own child is stopped first.
+   * It is an ExplainedStartError when an error message has already been shown
    */
   async createQuickTunnel(
     portOrUrl: number | string,
@@ -671,48 +686,25 @@ export class TunnelManager {
         }
       }
 
+      // Asked for before anything is announced: without it there is no attempt
+      const cloudflaredPath = await this.findCloudflaredPath();
+
+      const idMs = Math.max(Date.now(), this.lastQuickTunnelMs + 1);
+      this.lastQuickTunnelMs = idMs;
+      const quickTunnelId = `quick-${port}-${idMs}`;
+      // Before anything can log or print the address
+      this.tunnelLogger.protectOutput(quickTunnelId, targetUrl);
+
       Messages.showInfo(Messages.QUICK_TUNNEL_STARTING(name, port));
       this.logger.info(
         LogComponent.TUNNEL,
         `Starting quick tunnel${name ? ` "${name}"` : ""} for ${targetUrl}`,
       );
 
-      // Find cloudflared
-      this.logger.debug(
-        LogComponent.TUNNEL,
-        "Looking for cloudflared executable...",
-      );
-      const cloudflaredPath = await this.findCloudflaredPath();
-      this.logger.debug(
-        LogComponent.TUNNEL,
-        `Found cloudflared at: ${cloudflaredPath}`,
-      );
-
-      // Test cloudflared version
-      try {
-        const { stdout } = await util.promisify(cp.exec)(
-          `${JSON.stringify(cloudflaredPath)} --version`,
-        );
-        this.logger.debug(
-          LogComponent.TUNNEL,
-          `Cloudflared version: ${stdout}`,
-        );
-      } catch (error) {
-        this.logger.error(
-          LogComponent.TUNNEL,
-          `Failed to get cloudflared version: ${error}`,
-        );
-        throw new Error("Failed to verify cloudflared installation");
-      }
-
       // Build the command arguments
       const args = ["tunnel", "--no-autoupdate", "--url", targetUrl];
       const cmdString = `${JSON.stringify(cloudflaredPath)} ${args.join(" ")}`;
       this.logger.info(LogComponent.TUNNEL, `Running command: ${cmdString}`);
-
-      const idMs = Math.max(Date.now(), this.lastQuickTunnelMs + 1);
-      this.lastQuickTunnelMs = idMs;
-      const quickTunnelId = `quick-${port}-${idMs}`;
 
       let outputBuffer = "";
       let errorBuffer = "";
@@ -755,7 +747,8 @@ export class TunnelManager {
             LogComponent.TUNNEL,
             `Error output from cloudflared:\n${errorBuffer}`,
           );
-          if (errorBuffer.includes("429 Too Many Requests")) {
+          // cloudflared 2026.12.2 gives the status as a number, earlier versions as "429 Too Many Requests"
+          if (/429 Too Many Requests|provisioning failed with status 429/.test(errorBuffer)) {
             fail(new Error("Rate limit exceeded for quick tunnels"), Messages.QUICK_TUNNEL_RATE_LIMIT);
             return;
           }
@@ -763,7 +756,10 @@ export class TunnelManager {
             fail(new Error(`Port ${port} is already in use`), Messages.QUICK_TUNNEL_PORT_IN_USE(port));
             return;
           }
+          // cloudflared begins every failed request to Cloudflare's service with the first of
+          // these, whatever the cause: no such host, a timeout, a certificate error
           if (
+            errorBuffer.includes("failed to request quick Tunnel") ||
             errorBuffer.includes("connection refused") ||
             errorBuffer.includes("cannot connect to")
           ) {
@@ -771,8 +767,9 @@ export class TunnelManager {
             return;
           }
         }
+        // On screen only the error: cloudflared's information lines would bury it
         const errorMessage = errorBuffer
-          ? errorBuffer.trim()
+          ? cloudflaredError(errorBuffer)
           : "Unknown error occurred";
         fail(
           new Error(
@@ -789,7 +786,7 @@ export class TunnelManager {
         command: cloudflaredPath,
         args,
         onOutput: (chunk, source) => {
-          this.tunnelLogger.appendOutput(quickTunnelId, chunk);
+          this.tunnelLogger.appendOutput(quickTunnelId, chunk, source);
           // After the attempt settles, output is only logged: a late URL announces nothing
           if (settled) {
             return;
@@ -804,6 +801,7 @@ export class TunnelManager {
       });
       // Only now is there a child of this attempt's own to clean up on failure
       attemptId = quickTunnelId;
+      this.flushOutputOnClose(quickTunnelId, owned.child);
 
       this.logger.info(
         LogComponent.TUNNEL,
@@ -861,11 +859,9 @@ export class TunnelManager {
       if (failureMessage) {
         Messages.showError(failureMessage);
       }
-      this.logger.error(
-        LogComponent.TUNNEL,
-        `Failed to create quick tunnel: ${error}`,
-      );
-      throw error;
+      logStartFailure(this.logger, LogComponent.TUNNEL, `Failed to create quick tunnel: ${error}`, error);
+      // The caller must not add a second message to the one shown above
+      throw failureMessage ? new ExplainedStartError((error as Error).message) : error;
     }
   }
 

@@ -4,8 +4,9 @@ import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
 import * as sinon from "sinon";
-// The raw module object, so a stub is seen by every caller of child_process
+// The raw module objects, so a stub is seen by every caller of child_process and crypto
 import childProcess = require("child_process");
+import nodeCrypto = require("crypto");
 import { activate, deactivate } from "../../extension";
 import { TunnelTreeDataProvider, TunnelListErrorItem } from "../../views/tunnelTreeView";
 import { QuickTunnelTreeDataProvider } from "../../views/quickTunnelTreeView";
@@ -14,6 +15,9 @@ import { ProfileManager } from "../../services/profileManager";
 import { Logger } from "../../utils/logger";
 import { Messages } from "../../utils/messages";
 import { checkAndPromptCloudflared } from "../../utils/cloudflaredUtils";
+import { CloudflaredService } from "../../services/cloudflared/CloudflaredService";
+import bundledList from "../../services/cloudflared/cloudflaredReleases.json";
+import { CloudflaredFixture, stubCheckCloudflaredSetting } from "./cloudflaredFixture";
 import { TunnelProcessRegistry } from "../../services/cloudflared/TunnelProcessRegistry";
 import { CloudflareApiService } from "../../services/cloudflareApi";
 
@@ -115,22 +119,6 @@ function mockExtensionContext(storageDir: string): vscode.ExtensionContext {
       onDidChange: new vscode.EventEmitter<vscode.SecretStorageChangeEvent>().event,
     },
   } as unknown as vscode.ExtensionContext;
-}
-
-/** Makes `tunnelfy.checkCloudflared` read as the given value; every other setting reads as usual */
-function stubCheckCloudflaredSetting(sandbox: sinon.SinonSandbox, enabled: boolean): void {
-  const original = vscode.workspace.getConfiguration.bind(vscode.workspace);
-  sandbox.stub(vscode.workspace, "getConfiguration").callsFake(((section?: string, scope?: vscode.ConfigurationScope) => {
-    const config = original(section, scope);
-    const qualified = (key: string) => (section ? `${section}.${key}` : key);
-    return {
-      get: (key: string, defaultValue?: unknown) =>
-        qualified(key) === "tunnelfy.checkCloudflared" ? enabled : config.get(key, defaultValue),
-      has: (key: string) => config.has(key),
-      inspect: (key: string) => config.inspect(key),
-      update: (...args: Parameters<vscode.WorkspaceConfiguration["update"]>) => config.update(...args),
-    } as unknown as vscode.WorkspaceConfiguration;
-  }) as never);
 }
 
 /** Walks up from the compiled test to the extension's own package.json */
@@ -329,6 +317,7 @@ suite("Activation hygiene (TUNNEL-85, TUNNEL-86)", () => {
     let commandHandlers: Map<string, (...args: unknown[]) => unknown>;
     let clock: sinon.SinonFakeTimers;
     let showErrorMessage: sinon.SinonStub;
+    let showWarningMessage: sinon.SinonStub;
     let statusBarItem: { tooltip?: string };
 
     // One directory for the whole run and never removed mid-run: activation points the
@@ -340,6 +329,7 @@ suite("Activation hygiene (TUNNEL-85, TUNNEL-86)", () => {
     setup(async () => {
       context = mockExtensionContext(storageDir);
       showErrorMessage = sandbox.stub(vscode.window, "showErrorMessage").resolves(undefined);
+      showWarningMessage = sandbox.stub(vscode.window, "showWarningMessage").resolves(undefined);
       childProcessCalls = stubChildProcess(sandbox);
       registeredViews = [];
       commandHandlers = new Map();
@@ -418,18 +408,54 @@ suite("Activation hygiene (TUNNEL-85, TUNNEL-86)", () => {
       assert.strictEqual(statusBarItem.tooltip, "Tunnelfy: cloudflared check disabled in settings");
     });
 
+    /** A cloudflared missing from the lookup's own surroundings, whatever this machine has */
+    const withoutCloudflared = () => {
+      const fixture = new CloudflaredFixture().install();
+      missing.push(fixture);
+      return { fixture, find: sandbox.spy(fixture.service, "find") };
+    };
+    const missing: CloudflaredFixture[] = [];
+    teardown(() => missing.splice(0).forEach((fixture) => fixture.dispose()));
+    const offered = () =>
+      showWarningMessage.getCalls().some((call) => call.args[0] === Messages.CLOUDFLARED_OFFER("", 0).message);
+
+    test("with a stored copy present, activate neither looks for nor downloads cloudflared, and hashes nothing", async () => {
+      const stored = path.join(storageDir, "cloudflared", bundledList.releases[0].version);
+      fs.mkdirSync(stored, { recursive: true });
+      fs.writeFileSync(path.join(stored, process.platform === "win32" ? "cloudflared.exe" : "cloudflared"), "stored");
+      const find = sandbox.spy(CloudflaredService.prototype, "find");
+      const download = sandbox.spy(CloudflaredService.prototype, "download");
+      const createHash = sandbox.spy(nodeCrypto, "createHash");
+
+      await reactivate();
+      // Let any background work activation started get going
+      await new Promise((resolve) => setImmediate(resolve));
+
+      assert.strictEqual(find.callCount, 0, "activation looked for cloudflared");
+      assert.strictEqual(download.callCount, 0, "activation downloaded cloudflared");
+      assert.strictEqual(createHash.callCount, 0, "activation computed a hash");
+    });
+
     test("the install instructions command checks for cloudflared even with checkCloudflared off", async () => {
       stubCheckCloudflaredSetting(sandbox, false);
       const handler = commandHandlers.get("tunnelfy.showCloudflaredInstallInstructions");
       assert.ok(handler, "tunnelfy.showCloudflaredInstallInstructions was not registered");
+      const { find } = withoutCloudflared();
 
       await handler();
 
-      assert.ok(childProcessCalls.some((call) => /cloudflared/.test(call)), "the explicit command skipped the check");
-      assert.ok(
-        showErrorMessage.getCalls().some((call) => call.args[0] === Messages.CLOUDFLARED_NOT_FOUND.message),
-        "missing-binary message not shown",
-      );
+      assert.ok(find.calledOnce, "the explicit command skipped the check");
+      assert.ok(offered(), "missing-binary dialog not shown");
+    });
+
+    test("deactivate disposes the service before it stops tunnels", async () => {
+      const dispose = sandbox.spy(CloudflaredService.prototype, "dispose");
+      const stop = sandbox.spy(TunnelManager.prototype, "stopAllOwned");
+
+      await deactivate();
+
+      assert.ok(dispose.calledOnce, "deactivate left the cloudflared service undisposed");
+      assert.ok(dispose.calledBefore(stop), "tunnels were stopped while a start could still follow");
     });
 
     test("deactivate disposes the tunnel manager once its tunnels are stopped", async () => {
@@ -440,20 +466,63 @@ suite("Activation hygiene (TUNNEL-85, TUNNEL-86)", () => {
       assert.ok(dispose.calledOnce, "deactivate left the tunnel manager undisposed");
     });
 
+    /** Runs the quick tunnel command as activation registered it, with the early check off */
+    const quickStart = async () => {
+      stubCheckCloudflaredSetting(sandbox, false);
+      const showInputBox = sandbox.stub(vscode.window, "showInputBox");
+      showInputBox.onFirstCall().resolves("web");
+      showInputBox.onSecondCall().resolves("8080");
+      const handler = commandHandlers.get("tunnelfy.createQuickTunnel");
+      assert.ok(handler, "tunnelfy.createQuickTunnel was not registered");
+      await handler();
+    };
+    const spawned = () => childProcessCalls.filter((call) => call.startsWith("spawn "));
+
+    test("a start gets its cloudflared from the lookup, also with checkCloudflared off", async () => {
+      const { fixture } = withoutCloudflared();
+      const own = fixture.ownCloudflared();
+
+      await quickStart();
+
+      assert.deepStrictEqual(spawned(), [`spawn ${own} tunnel --no-autoupdate --url http://localhost:8080`]);
+    });
+
+    test("a start with no cloudflared makes the offer and spawns nothing, also with checkCloudflared off", async () => {
+      withoutCloudflared();
+
+      await quickStart();
+
+      assert.ok(offered(), "the start did not offer the download");
+      assert.deepStrictEqual(spawned(), [], "a tunnel was started without a checked cloudflared");
+    });
+
+    test("the lookup that activation sets up works in the extension's own storage folder", async () => {
+      const name = process.platform === "win32" ? "cloudflared.exe" : "cloudflared";
+      const altered = path.join(storageDir, "cloudflared", bundledList.releases[0].version, name);
+      fs.mkdirSync(path.dirname(altered), { recursive: true });
+      fs.writeFileSync(altered, "altered");
+      const handler = commandHandlers.get("tunnelfy.showCloudflaredInstallInstructions");
+      assert.ok(handler, "tunnelfy.showCloudflaredInstallInstructions was not registered");
+
+      await handler();
+
+      assert.ok(!fs.existsSync(altered), "the altered copy in the storage folder was not found");
+      assert.ok(showWarningMessage.calledWith(Messages.CLOUDFLARED_STORED_COPY_CHANGED));
+    });
+
     for (const commandId of ["tunnelfy.startTunnel", "tunnelfy.createQuickTunnel"]) {
       test(`${commandId} with no cloudflared shows the missing-binary message`, async () => {
         const showQuickPick = sandbox.stub(vscode.window, "showQuickPick").resolves(undefined);
         const showInputBox = sandbox.stub(vscode.window, "showInputBox").resolves(undefined);
         const handler = commandHandlers.get(commandId);
         assert.ok(handler, `${commandId} was not registered`);
+        const { find } = withoutCloudflared();
 
         await handler();
 
-        assert.ok(
-          showErrorMessage.getCalls().some((call) => call.args[0] === Messages.CLOUDFLARED_NOT_FOUND.message),
-          "missing-binary message not shown",
-        );
-        assert.ok(childProcessCalls.some((call) => /cloudflared/.test(call)), "the action did not check for cloudflared");
+        assert.ok(offered(), "missing-binary dialog not shown");
+        assert.ok(showErrorMessage.notCalled, "a declined dialog was followed by an error");
+        assert.ok(find.calledOnce, "the action did not check for cloudflared");
         assert.ok(showQuickPick.notCalled && showInputBox.notCalled, "the action went on without cloudflared");
       });
     }

@@ -2,7 +2,7 @@
   "name": "tunnelfy",
   "displayName": "Tunnelfy for Cloudflare Tunnel",
   "description": "Share localhost on a public URL with Cloudflare Tunnel. Manage quick tunnels and persistent tunnels in the VS Code sidebar, and generate Docker Compose or systemd files. Not made by Cloudflare.",
-  "version": "0.2.6",
+  "version": "0.3.0",
   "publisher": "Willbot",
   "icon": "images/icon.png",
   "galleryBanner": {
@@ -82,7 +82,7 @@
         "tunnelfy.checkCloudflared": {
           "type": "boolean",
           "default": true,
-          "description": "Check for cloudflared installation before starting a tunnel. Disable this if you have cloudflared installed in a custom location."
+          "description": "Check for cloudflared before asking for a tunnel's details. With this off, Tunnelfy looks only when the tunnel starts."
         }
       }
     },
@@ -350,9 +350,9 @@
       },
       {
         "command": "tunnelfy.showCloudflaredInstallInstructions",
-        "title": "Show cloudflared Install Instructions",
+        "title": "Check for cloudflared",
         "category": "Tunnelfy",
-        "description": "Check for cloudflared and show installation instructions"
+        "description": "Check for cloudflared, and download it or read how to install it"
       }
     ]
   },
@@ -378,7 +378,9 @@
     "test-coverage": "nyc npm run test",
     "lint": "eslint src",
     "package": "vsce package",
-    "publish": "vsce publish"
+    "publish": "vsce publish",
+    "cloudflared:update": "node scripts/update-cloudflared.js",
+    "cloudflared:age": "node scripts/check-cloudflared-age.js"
   },
   "devDependencies": {
     "@istanbuljs/nyc-config-typescript": "^1.0.2",

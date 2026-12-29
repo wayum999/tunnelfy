@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { Logger, LogComponent } from "./logger";
 import { Messages } from "./messages";
+import { UserCancelledError } from "./errors";
 import { TokenAuditService } from "../services/tokenAuditService";
 
 /** How long a copied token stays on the clipboard before it is cleared. */
@@ -11,7 +12,7 @@ export const CLIPBOARD_TIMEOUT_MS = 30000;
  * it again after CLIPBOARD_TIMEOUT_MS if the clipboard still holds it.
  *
  * @returns a disposable that cancels the pending clear
- * @throws Error if the user cancels the warning
+ * @throws UserCancelledError if the user cancels the warning
  */
 export async function copyTokenToClipboard(
   token: string,
@@ -25,7 +26,7 @@ export async function copyTokenToClipboard(
       "Cancel",
     );
     if (response !== "Continue") {
-      throw new Error(Messages.TOKEN_COPY_CANCELLED);
+      throw new UserCancelledError(Messages.TOKEN_COPY_CANCELLED);
     }
 
     await vscode.env.clipboard.writeText(token);
@@ -47,6 +48,10 @@ export async function copyTokenToClipboard(
       clearTimeout(timeout);
     });
   } catch (error: any) {
+    // Nothing was tried, so there is nothing to record as a failure
+    if (error instanceof UserCancelledError) {
+      throw error;
+    }
     await auditService.recordEvent({
       action: "copy",
       tunnelId: "unknown",

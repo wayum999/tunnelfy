@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { TunnelManager, StopResult } from "../services/cloudflared";
+import { TunnelManager, StopResult, CloudflaredNotFoundError } from "../services/cloudflared";
 import { CloudflareApiService } from "../services/cloudflareApi";
 import { TokenAuditService } from "../services/tokenAuditService";
 import { copyTokenToClipboard } from "../utils/clipboard";
@@ -13,6 +13,8 @@ import { Logger, LogComponent } from "../utils/logger";
 import { checkAndPromptCloudflared } from "../utils/cloudflaredUtils";
 import { ServiceGenerator, ServiceType } from "../services/serviceGenerator";
 import { tunnelNameError } from "../services/serviceFiles";
+import { UserCancelledError } from "../utils/errors";
+import { hasAtWithoutScheme } from "../utils/secrets";
 
 // Type for DNS record QuickPick items
 type DnsRecordQuickPickItem = {
@@ -159,6 +161,9 @@ export function registerTunnelCommands(
             }
           }
         } catch (error) {
+          if (error instanceof UserCancelledError) {
+            return;
+          }
           await Messages.showError(Messages.ERROR_COPY_TOKEN(error));
         }
       },
@@ -338,6 +343,9 @@ export function registerTunnelCommands(
             placeHolder: "http://localhost:8080",
             ignoreFocusOut: true,
             validateInput: (value) => {
+              if (hasAtWithoutScheme(value)) {
+                return Messages.ADDRESS_INPUT_VALIDATION_ERROR;
+              }
               // First try to parse as URL
               try {
                 new URL(value);
@@ -533,6 +541,11 @@ export function registerTunnelCommands(
             ),
           );
         } catch (error) {
+          // The user has declined, or has already been told why there is no cloudflared
+          if (error instanceof CloudflaredNotFoundError) {
+            logger.warn(LogComponent.COMMAND, `startTunnel: nothing was started: ${error.message}`);
+            return;
+          }
           logger.error(
             LogComponent.COMMAND,
             `startTunnel failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -757,6 +770,9 @@ export function registerTunnelCommands(
             }
           }
         } catch (error) {
+          if (error instanceof UserCancelledError) {
+            return;
+          }
           await Messages.showError(Messages.ERROR_GENERATE_SERVICE(error));
         }
       },

@@ -119,7 +119,10 @@ suite("A copied token when its window closes (TUNNEL-97)", () => {
   let store: TestMemento;
   let log: () => string;
 
-  setup(() => {
+  setup(async () => {
+    // A test elsewhere that called off a clear leaves its token pending in this window
+    setUpClearAtClose(LINUX);
+    await clearTokenAtClose();
     sandbox = sinon.createSandbox();
     clock = sandbox.useFakeTimers({ now: NOW, toFake: ["Date", "setTimeout", "clearTimeout"] });
     clipboard = fakeClipboard(sandbox);
@@ -183,6 +186,16 @@ suite("A copied token when its window closes (TUNNEL-97)", () => {
       await copy(issued("second"));
       tools.held = issued("first");
 
+      await close();
+
+      assert.deepStrictEqual(tools.names(), ["pbpaste", "pbcopy"]);
+    });
+
+    test("a token is handed to the tools once, however often the window says it is closing", async () => {
+      await copy();
+      tools.held = TOKEN;
+
+      await close();
       await close();
 
       assert.deepStrictEqual(tools.names(), ["pbpaste", "pbcopy"]);

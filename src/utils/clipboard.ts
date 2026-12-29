@@ -102,6 +102,8 @@ export async function isTokenOnClipboard(): Promise<boolean> {
  */
 export function clearTokenAtClose(): Promise<void> {
   const tokens = Array.from(pendingTokens, ({ token }) => token);
+  // Handed over once: nothing here clears them after this
+  pendingTokens.clear();
   return clearSystemClipboard(tokens, (reason) => {
     Logger.getInstance().warn(LogComponent.TOKEN, `Could not clear the token from the clipboard at close: ${reason}`);
   });

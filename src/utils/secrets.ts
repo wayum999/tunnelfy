@@ -126,7 +126,8 @@ function addressSecret(address: string): AddressSecret | undefined {
   const forms = typed ? `${Array.from(typed, anyForm).join("")}|${read}` : read;
   return {
     pattern: new RegExp(`(?<=[\\/\\\\:])(?:${forms})(?=@)`, "g"),
-    // No form of a character is longer than four for each of its bytes, as "\x01" is
+    // Go writes no character longer than four for each of its bytes, as "\x01" is. The pattern also
+    // takes longer escapes, such as "\u0001", which Go does not write for that character
     longest: 4 * Math.max(Buffer.byteLength(typed ?? ""), Buffer.byteLength(characters.join(""))) + 3,
   };
 }

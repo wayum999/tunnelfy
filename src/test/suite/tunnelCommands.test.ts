@@ -963,6 +963,9 @@ suite("Tunnel commands", () => {
       typed = "http://user:made up quick@localhost:8080";
       const clean = "http://[redacted]@localhost:8080";
 
+      const events: string[] = [];
+      const listening = manager.onTunnelEvent((event) => events.push(event.message ?? ""));
+
       const pending = commands["tunnelfy.createQuickTunnel"]();
       for (let i = 0; i < 500 && spawn.children.length === 0; i++) {
         await wait(10);
@@ -970,9 +973,12 @@ suite("Tunnel commands", () => {
       await wait(5);
       spawn.children[0].write("INF |  https://alpha-bravo.trycloudflare.com  |\n", "stderr");
       await pending;
+      listening.dispose();
 
       assert.deepStrictEqual(spawn.children[0].args, ["tunnel", "--no-autoupdate", "--url", typed]);
       assert.deepStrictEqual(manager.listOwnedTunnels().map((tunnel) => tunnel.target), [clean]);
+      assert.ok(events.includes(`Quick tunnel started for ${clean}`), JSON.stringify(events));
+      assert.ok(!events.join("\n").includes("made up"), JSON.stringify(events));
       assert.ok(window.texts.length > 0 && !window.texts.join("\n").includes("made up"), JSON.stringify(window.texts));
       assert.ok(!onDisk().includes("made up"), onDisk());
     });

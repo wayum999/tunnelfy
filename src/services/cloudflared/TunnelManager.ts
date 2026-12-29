@@ -16,6 +16,7 @@ import {
   DEFAULT_STOP_TIMEOUT_MS,
 } from './TunnelProcessRegistry';
 import { Messages } from '../../utils/messages';
+import { addressWithoutPassword } from '../../utils/secrets';
 import { CloudflareTunnel as ApiTunnel } from '../cloudflareApi/types';
 
 /**
@@ -922,7 +923,7 @@ export class TunnelManager {
       this._onTunnelEvent.fire({
         type: "start",
         tunnelId: quickTunnelId,
-        message: `Quick tunnel${name ? ` "${name}"` : ""} started for ${targetUrl}`,
+        message: `Quick tunnel${name ? ` "${name}"` : ""} started for ${addressWithoutPassword(targetUrl)}`,
       });
       connection.limit(this.quickTunnelConnectTimeoutMs);
 

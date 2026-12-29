@@ -38,6 +38,18 @@ const refused = (address: string) =>
 const temporaryFolder = () => fs.mkdtempSync(path.join(os.tmpdir(), "tunnelfy-url-"));
 const tunnelLog = (folder: string, tunnelId: string) => path.join(folder, "logs", "tunnels", `${tunnelId}.log`);
 
+/** What is in a file once its last words are; how long that takes depends on how busy the machine is */
+async function contentWith(lastWords: string, file: () => string | undefined): Promise<string> {
+  let content = "";
+  for (let i = 0; i < 100 && !content.includes(lastWords); i++) {
+    await wait(10);
+    const name = file();
+    content = name && fs.existsSync(name) ? fs.readFileSync(name, "utf8") : "";
+  }
+  assert.ok(content.includes(lastWords), `"${lastWords}" was not written:\n${content}`);
+  return content;
+}
+
 suite("A target address's password in a tunnel's own log (TUNNEL-114)", () => {
   let folder: string;
   let tunnelLogger: TunnelLogger;
@@ -69,20 +81,40 @@ suite("A target address's password in a tunnel's own log (TUNNEL-114)", () => {
     assert.strictEqual(await written(), settings("http://[redacted]@localhost:8080") + other);
   });
 
-  test("it is left out when the line arrives in pieces, cut anywhere", async () => {
-    const address = "http://user:made-up-two@localhost:8080";
-    const line = settings(address);
+  for (const source of ["stdout", "stderr"] as const) {
+    test(`it is left out when the line arrives on ${source} in pieces, cut anywhere`, async () => {
+      const address = `http://user:made-up-two-${source}@localhost:8080`;
+      const line = settings(address);
+      tunnelLogger.protectOutput(TUNNEL_ID, address);
+
+      for (let cut = 1; cut < line.length; cut++) {
+        append(line.slice(0, cut), source);
+        append(line.slice(cut), source);
+      }
+      for (const character of line) {
+        append(character, source);
+      }
+
+      assert.strictEqual(await written(), settings("http://[redacted]@localhost:8080").repeat(line.length));
+    });
+  }
+
+  test("it is left out when it holds characters that mean something in a pattern", async () => {
+    const address = "http://user:m.a*d+e^$&{1}(u)|[p]'!@localhost:8080";
     tunnelLogger.protectOutput(TUNNEL_ID, address);
 
-    for (let cut = 1; cut < line.length; cut++) {
-      append(line.slice(0, cut));
-      append(line.slice(cut));
-    }
-    for (const character of line) {
-      append(character);
-    }
+    append(settings(address));
 
-    assert.strictEqual(await written(), settings("http://[redacted]@localhost:8080").repeat(line.length));
+    assert.strictEqual(await written(), settings("http://[redacted]@localhost:8080"));
+  });
+
+  test("the same words elsewhere in the output stay", async () => {
+    const other = "INF web: GET http://web.example/web 200, mail web@example.com or ops-web@example.com\n";
+    tunnelLogger.protectOutput(TUNNEL_ID, "http://web@localhost:8080");
+
+    append(settings("http://web@localhost:8080") + other);
+
+    assert.strictEqual(await written(), settings("http://[redacted]@localhost:8080") + other);
   });
 
   test("a line of one stream is not cut apart by the other stream", async () => {
@@ -152,9 +184,9 @@ suite("A target address's password in a tunnel's own log (TUNNEL-114)", () => {
 
     append("last words");
     await tunnelLogger.dispose();
-    await wait(50);
 
-    assert.strictEqual(fs.readFileSync(tunnelLog(folder, TUNNEL_ID), "utf8"), "last words");
+    const log = await contentWith("last words", () => tunnelLog(folder, TUNNEL_ID));
+    assert.strictEqual(log, "last words");
   });
 
   test("a line that never ends is not held in memory, and the password in it is still left out", async function () {
@@ -296,12 +328,12 @@ suite("A target address's password on screen and in extension.log (TUNNEL-114)",
     return spawn.children[0];
   }
 
-  async function ownLog(prefix: string): Promise<string> {
-    await wait(50);
+  function ownLog(prefix: string, lastWords: string): Promise<string> {
     const logs = path.join(folder, "logs", "tunnels");
-    const file = fs.readdirSync(logs).find((name) => name.startsWith(prefix));
-    assert.ok(file, `no log for ${prefix}`);
-    return fs.readFileSync(path.join(logs, file), "utf8");
+    return contentWith(lastWords, () => {
+      const name = fs.readdirSync(logs).find((file) => file.startsWith(prefix));
+      return name && path.join(logs, name);
+    });
   }
 
   async function assertNowhere(secret: string, tunnelFile: string): Promise<void> {
@@ -324,10 +356,16 @@ suite("A target address's password on screen and in extension.log (TUNNEL-114)",
     child.write(output.slice(0, output.indexOf("made up")), "stderr");
     child.write(output.slice(output.indexOf("made up")), "stderr");
     child.exit(1);
+    // What is still in the pipe arrives after the exit, and need not end in a line end
+    child.write("the last ", "stderr");
+    child.write("words", "stderr");
     child.emit("close", 1, null);
     await failed;
 
-    await assertNowhere("made up", await ownLog("quick-8080-"));
+    const log = await ownLog("quick-8080-", "the last words");
+    // The reason quotes the address, so it is withheld
+    assert.strictEqual(onScreen[onScreen.length - 1], JSON.stringify("An error occurred"));
+    await assertNowhere("made up", log);
   });
 
   test("a password with a character that is split between two reads", async () => {
@@ -342,7 +380,7 @@ suite("A target address's password on screen and in extension.log (TUNNEL-114)",
     child.stderr.write(output.subarray(cut));
     await started;
 
-    const log = await ownLog("quick-8080-");
+    const log = await ownLog("quick-8080-", `${URL_A}  |\n`);
     assert.ok(log.includes(settings("http://[redacted]@localhost:8080")), log);
     await assertNowhere("made-up-t", log);
   });
@@ -358,8 +396,7 @@ suite("A target address's password on screen and in extension.log (TUNNEL-114)",
     child.exit(0);
     child.emit("close", 0, null);
 
-    const log = await ownLog(TUNNEL_ID);
-    assert.ok(log.includes("the last words about http://[redacted]@localhost:8080"), log);
+    const log = await ownLog(TUNNEL_ID, "the last words about http://[redacted]@localhost:8080");
     await assertNowhere("made up eleven", log);
   });
 

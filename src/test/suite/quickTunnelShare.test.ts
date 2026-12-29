@@ -12,7 +12,7 @@ import { CLIPBOARD_TIMEOUT_MS, copyTokenToClipboard, isTokenOnClipboard } from "
 import { Logger } from "../../utils/logger";
 import { Messages } from "../../utils/messages";
 import { createFakeKill, createFakeSpawn, createRecordingLogger, FakeSpawn, tick, wait } from "./fakeProcess";
-import { typeInAddressBox } from "./fakeQuickPick";
+import { FakeQuickPick, typeInAddressBox } from "./fakeQuickPick";
 import { TestMemento, waitForExtensionActivation } from "./testUtils";
 
 // The clipboard, the messages and cloudflared are all stand-ins: nothing of this machine is changed
@@ -1018,12 +1018,13 @@ suite("Open a quick tunnel in the browser (TUNNEL-101)", () => {
 // stepReached is a stand-in: what is reported is recorded, and no context key is set
 suite("The Get Started steps of a quick tunnel", () => {
   let sandbox: sinon.SinonSandbox;
+  let desktop: ReturnType<typeof fakeDesktop>;
   let reached: sinon.SinonStub;
   let openExternal: sinon.SinonStub;
 
   setup(() => {
     sandbox = sinon.createSandbox();
-    fakeDesktop(sandbox);
+    desktop = fakeDesktop(sandbox);
     reached = sandbox.stub(walkthroughProgress, "stepReached");
     openExternal = sandbox.stub(vscode.env, "openExternal").resolves(true);
   });
@@ -1035,6 +1036,51 @@ suite("The Get Started steps of a quick tunnel", () => {
 
     assert.deepStrictEqual(reached.args, [["quickTunnel"]]);
   });
+
+  test("the first step is reported while the ready message is still open", async () => {
+    let close!: () => void;
+    const open = new Promise<undefined>((resolve) => (close = () => resolve(undefined)));
+    const shown = new Promise<void>((resolveShown) => {
+      (Messages.showInfo as sinon.SinonStub).callsFake(() => {
+        resolveShown();
+        return open;
+      });
+    });
+
+    const announced = announceQuickTunnel(tunnels("running"), NO_PANELS, started("connected"));
+    await shown;
+    const reportedWhileOpen = [...reached.args];
+    close();
+    await announced;
+
+    assert.deepStrictEqual(reportedWhileOpen, [["quickTunnel"]]);
+  });
+
+  test("a connected tunnel whose address cannot be copied reports the first step", async () => {
+    desktop.asFake.writeText = async () => {
+      throw new Error("made-up refusal");
+    };
+
+    await announceQuickTunnel(tunnels("running"), NO_PANELS, started("connected"));
+
+    assert.deepStrictEqual(reached.args, [["quickTunnel"]]);
+  });
+
+  for (const [button, refuse] of [
+    ["Open", () => openExternal.resolves(false)],
+    ["Show QR Code", () => undefined],
+  ] as const) {
+    test(`${button} on the ready message, when it shows nothing, does not report the second step`, async () => {
+      refuse();
+      (Messages.showInfo as sinon.SinonStub).onFirstCall().resolves(button);
+      const show = sandbox.stub().returns(false);
+
+      await announceQuickTunnel(tunnels("running"), { show }, started("connected"));
+
+      assert.strictEqual(openExternal.callCount + show.callCount, 1, "the button did nothing");
+      assert.deepStrictEqual(reached.args, [["quickTunnel"]]);
+    });
+  }
 
   for (const [what, how, state] of [
     ["is not connected in time", "timeout", "running"],
@@ -1104,4 +1150,103 @@ suite("The Get Started steps of a quick tunnel", () => {
 
     assert.deepStrictEqual(reached.args, []);
   });
+});
+
+// From the command, so that a report made for a click, a closed box or a failed start is seen
+suite("The Get Started steps of the quick tunnel commands", () => {
+  let sandbox: sinon.SinonSandbox;
+  let reached: sinon.SinonStub;
+  let checkCloudflared: sinon.SinonStub;
+  let nameBox: sinon.SinonStub;
+  let addressBoxes: FakeQuickPick[];
+  let address: string;
+  let addQuickTunnel: sinon.SinonStub;
+  let pick: sinon.SinonStub;
+  let openExternal: sinon.SinonStub;
+  let listed: QuickTunnelTreeItem[];
+  let commands: Record<string, () => Promise<unknown>>;
+
+  const row = (tunnelId: string) => new QuickTunnelTreeItem(tunnelId, 8080, "running", LISTED.url, URL_A);
+
+  setup(() => {
+    sandbox = sinon.createSandbox();
+    fakeDesktop(sandbox);
+    reached = sandbox.stub(walkthroughProgress, "stepReached");
+    checkCloudflared = sandbox.stub(cloudflaredUtils, "checkAndPromptCloudflared").resolves(true);
+    nameBox = sandbox.stub(vscode.window, "showInputBox").resolves("");
+    address = "8080";
+    addressBoxes = typeInAddressBox(sandbox, () => address);
+    addQuickTunnel = sandbox.stub().resolves(started("connected"));
+    pick = sandbox.stub(vscode.window, "showQuickPick").resolves(undefined);
+    openExternal = sandbox.stub(vscode.env, "openExternal").resolves(true);
+    listed = [];
+    commands = {};
+    sandbox.stub(vscode.commands, "registerCommand").callsFake(((id: string, handler: () => Promise<unknown>) => {
+      commands[id] = handler;
+      return { dispose: () => undefined };
+    }) as never);
+    registerQuickTunnelCommands({ subscriptions: [] } as unknown as vscode.ExtensionContext, {
+      addQuickTunnel,
+      getChildren: async () => listed,
+      tunnelManager: { ...tunnels("running"), listOwnedTunnels: () => [], onTunnelEvent: NO_EVENTS },
+    } as never);
+  });
+
+  teardown(() => sandbox.restore());
+
+  const create = async () => {
+    await commands["tunnelfy.createQuickTunnel"]();
+    await tick();
+    await tick();
+  };
+
+  test("a tunnel the create command started reports the first step once it is connected, not before", async () => {
+    let connect!: (how: QuickTunnelConnection) => void;
+    addQuickTunnel.resolves(started(new Promise<QuickTunnelConnection>((resolve) => (connect = resolve))));
+
+    await create();
+    assert.strictEqual(addQuickTunnel.callCount, 1);
+    assert.deepStrictEqual(reached.args, [], "reported before the tunnel was connected");
+    connect("connected");
+    await tick();
+    await tick();
+
+    assert.deepStrictEqual(reached.args, [["quickTunnel"]]);
+  });
+
+  const notStarted: Array<[string, () => void, () => boolean, number]> = [
+    ["the cloudflared question is declined", () => checkCloudflared.resolves(false), () => checkCloudflared.called, 0],
+    ["the name box is closed", () => nameBox.resolves(undefined), () => nameBox.called, 0],
+    // An address that is not accepted leaves the box open, and the stand-in then closes it
+    ["the address box is closed", () => (address = "not a port"), () => addressBoxes.length === 1, 0],
+    ["the start fails", () => addQuickTunnel.rejects(new Error("made-up failure")), () => addQuickTunnel.called, 1],
+  ];
+  for (const [what, arrange, happened, starts] of notStarted) {
+    test(`when ${what}, no quick tunnel step is reported`, async () => {
+      arrange();
+
+      await create();
+
+      assert.ok(happened(), "the command did not get that far");
+      assert.strictEqual(addQuickTunnel.callCount, starts);
+      assert.deepStrictEqual(reached.args, []);
+    });
+  }
+
+  for (const command of ["tunnelfy.openQuickTunnel", "tunnelfy.showQuickTunnelQr"]) {
+    for (const [what, rows, asked] of [
+      ["no tunnel running", [], 0],
+      ["the list of tunnels closed", ["quick-8080-1", "quick-8080-2"], 1],
+    ] as const) {
+      test(`${command} with ${what} reports nothing`, async () => {
+        listed = rows.map(row);
+
+        await commands[command]();
+
+        assert.strictEqual(pick.callCount, asked);
+        assert.strictEqual(openExternal.callCount, 0);
+        assert.deepStrictEqual(reached.args, []);
+      });
+    }
+  }
 });

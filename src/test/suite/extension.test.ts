@@ -21,6 +21,8 @@ import {
 import { Logger } from "../../utils/logger";
 import { createRecordingLogger, tick } from "./fakeProcess";
 import { resetWalkthroughProgress } from "../../services/walkthroughProgress";
+import { TunnelManager } from "../../services/cloudflared";
+import { TunnelTreeDataProvider } from "../../views/tunnelTreeView";
 
 // Helper function to wait between operations
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -397,6 +399,7 @@ suite("Tunnelfy Extension Test Suite", () => {
 suite("Get Started: the stored profile and the link", () => {
   let sandbox: sinon.SinonSandbox;
   let context: TestExtensionContext | undefined;
+  let folder: string | undefined;
 
   setup(() => {
     sandbox = sinon.createSandbox();
@@ -410,6 +413,10 @@ suite("Get Started: the stored profile and the link", () => {
       context.subscriptions.filter((item) => item !== logChannel).forEach((item) => item.dispose());
       context = undefined;
       await deactivate();
+    }
+    if (folder) {
+      fs.rmSync(folder, { recursive: true, force: true });
+      folder = undefined;
     }
     sandbox.restore();
     resetWalkthroughProgress();
@@ -429,36 +436,46 @@ suite("Get Started: the stored profile and the link", () => {
     const execute = sandbox.stub(vscode.commands, "executeCommand").resolves(undefined);
 
     context = new TestExtensionContext();
-    // Not removed: the shared logger goes on writing there
-    context.extensionPath = fs.mkdtempSync(path.join(os.tmpdir(), "tunnelfy-walkthrough-"));
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), "tunnelfy-walkthrough-"));
+    context.extensionPath = folder;
     context.globalStorageUri = vscode.Uri.file(context.extensionPath);
     await context.globalState.update("cloudflare.profiles", profiles);
     const readSecret = sandbox.spy(context.secrets, "get");
+    const store = sandbox.spy(context.globalState, "update");
+    const listTunnels = sandbox.stub(TunnelManager.prototype, "listTunnels").resolves([]);
+    const refreshList = sandbox.stub(TunnelTreeDataProvider.prototype, "refresh");
     await activate(context);
     await tick();
 
     const walkthroughCalls = () =>
       execute.args.filter((args) => /walkthrough/i.test(`${args[0]} ${String(args[1])}`));
-    return { handlers, walkthroughCalls, readSecret };
+    return { handlers, execute, walkthroughCalls, readSecret, store, listTunnels, refreshList };
   };
 
   test("a stored profile is a result of step 3 from the start, and the link reads no secret", async () => {
-    const { handlers, walkthroughCalls, readSecret } = await activateWith({ made: { name: "made" } });
+    const { handlers, execute, walkthroughCalls, readSecret, store, listTunnels, refreshList } = await activateWith({
+      made: { name: "made" },
+    });
     const done = ["setContext", "tunnelfy.walkthrough.done.profile", true];
     assert.deepStrictEqual(walkthroughCalls(), [done]);
     // Activation reads the audit log of token copies, which holds neither a token nor a key
     const keys = readSecret.args.map(([key]) => key);
     assert.ok(!keys.some((key) => /^cloudflare\.(apikey|account)\./.test(key)), `read ${keys}`);
+    assert.ok(!store.args.some(([key]) => /walkthrough/i.test(key)), `stored ${store.args.map(([key]) => key)}`);
     readSecret.resetHistory();
+    store.resetHistory();
+    execute.resetHistory();
 
     await handlers.get("tunnelfy.openWalkthrough")!();
 
-    assert.deepStrictEqual(walkthroughCalls(), [
-      done,
+    // Every command it runs: none of them loads the tunnel list
+    assert.deepStrictEqual(execute.args, [
       ["workbench.action.openWalkthrough", "test-extension#getStarted", false],
       ["setContext", "tunnelfy.walkthrough.shown.profile", true],
     ]);
     assert.strictEqual(readSecret.callCount, 0, "the link read a secret");
+    assert.strictEqual(store.callCount, 0, "the link stored something");
+    assert.deepStrictEqual([listTunnels.callCount, refreshList.callCount], [0, 0], "the link loaded the tunnel list");
   });
 
   test("with no stored profile nothing is reported", async () => {

@@ -957,6 +957,7 @@ suite("The Get Started steps of a profile and a permanent tunnel", () => {
   let createProfile: sinon.SinonStub;
   let createTunnel: sinon.SinonStub;
   let generateServiceFile: sinon.SinonStub;
+  let listTunnels: sinon.SinonStub;
   let commands: Record<string, (...args: unknown[]) => Promise<unknown>>;
 
   setup(() => {
@@ -978,11 +979,12 @@ suite("The Get Started steps of a profile and a permanent tunnel", () => {
     createProfile = sandbox.stub().resolves();
     createTunnel = sandbox.stub().resolves({ id: "tunnel-id", name: "web" });
     generateServiceFile = sandbox.stub();
+    listTunnels = sandbox.stub().resolves([{ id: "tunnel-id", name: "web", connections: [] }]);
 
     const context = { subscriptions: [] } as unknown as vscode.ExtensionContext;
     const profiles = { createProfile, listProfiles: () => ["web"] } as any;
     const views = { refresh: () => undefined } as any;
-    const api = { listTunnels: async () => [{ id: "tunnel-id", name: "web", connections: [] }] } as any;
+    const api = { listTunnels } as any;
     registerProfileCommands(context, profiles, views, views);
     registerTunnelCommands(
       context,
@@ -1006,6 +1008,30 @@ suite("The Get Started steps of a profile and a permanent tunnel", () => {
     assert.strictEqual(createProfile.callCount, 1);
     assert.deepStrictEqual(reached.args, [["profile"]]);
   });
+
+  for (const [command, step] of [
+    ["tunnelfy.createProfile", "profile"],
+    ["tunnelfy.createTunnel", "tunnel"],
+  ]) {
+    test(`${command} reports its step while its message is still open`, async () => {
+      let close!: () => void;
+      const open = new Promise<undefined>((resolve) => (close = () => resolve(undefined)));
+      const shown = new Promise<void>((resolveShown) => {
+        (vscode.window.showInformationMessage as sinon.SinonStub).callsFake(() => {
+          resolveShown();
+          return open;
+        });
+      });
+
+      const running = commands[command]();
+      await shown;
+      const reportedWhileOpen = [...reached.args];
+      close();
+      await running;
+
+      assert.deepStrictEqual(reportedWhileOpen, [[step]]);
+    });
+  }
 
   const closedProfileBoxes: Array<[string, () => void, () => sinon.SinonStub]> = [
     ["name box", () => inputBox.onCall(0).resolves(undefined), () => inputBox],
@@ -1090,6 +1116,24 @@ suite("The Get Started steps of a profile and a permanent tunnel", () => {
       assert.deepStrictEqual(reached.args, []);
     });
   }
+
+  test("service files with no tunnel to choose report nothing", async () => {
+    listTunnels.resolves([]);
+
+    await commands["tunnelfy.generateService"]();
+
+    assert.strictEqual(window.shown.length, 1);
+    assert.deepStrictEqual(reached.args, []);
+  });
+
+  test("service files that cannot be made report nothing", async () => {
+    generateServiceFile.rejects(new Error("made-up failure"));
+
+    await commands["tunnelfy.generateService"]("tunnel-id", "web", "docker");
+
+    assert.strictEqual(errorCount(), 1);
+    assert.deepStrictEqual(reached.args, []);
+  });
 });
 
 // From the command to the screen, over the real manager and API service, with no profile chosen.

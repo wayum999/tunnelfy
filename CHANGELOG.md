@@ -15,6 +15,8 @@ All notable changes to the "tunnelfy" extension will be documented in this file.
 - FIXED: When the connection to Cloudflare hangs, a quick tunnel now says that it could not connect, not just that an error occurred.
 - FIXED: When a request fails, an API key or tunnel token that the error quotes is no longer written to the Output panel or the log file.
 - FIXED: Pressing Cancel while copying a token or generating a service file no longer shows an error.
+- FIXED: A password in a tunnel's local address is no longer written to the tunnel's log file, the Output panel or `extension.log`.
+- UPDATED: Tunnel log files older than 7 days are now removed when Tunnelfy starts.
 
 ## [0.2.6] - 2026-12-28
 

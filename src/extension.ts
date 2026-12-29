@@ -31,6 +31,7 @@ import { ServiceGenerator } from './services/serviceGenerator';
 import { CloudflaredService } from './services/cloudflared/CloudflaredService';
 import { checkAndPromptCloudflared, initCloudflaredUi, requireCloudflared } from './utils/cloudflaredUtils';
 import { shareTokenCopyTimes } from './utils/clipboard';
+import { openWalkthrough, stepReached } from './services/walkthroughProgress';
 
 let cloudflaredStatusBarItem: vscode.StatusBarItem;
 let tunnelManager: TunnelManager | undefined;
@@ -69,6 +70,10 @@ export async function activate(context: vscode.ExtensionContext) {
         cloudflaredService = cloudflared;
         initCloudflaredUi(cloudflared, cloudflaredStatusBarItem);
         const profileManager = new ProfileManager(context);
+        // A profile stored earlier is a result the walkthrough counts; only the names are read
+        if (profileManager.listProfiles().length > 0) {
+            stepReached('profile');
+        }
         const apiService = new CloudflareApiService(context, profileManager);
         const tokenAuditService = new TokenAuditService(context);
         // So that a token copied in one window is not overwritten by another
@@ -125,6 +130,19 @@ export async function activate(context: vscode.ExtensionContext) {
         context.subscriptions.push(
             vscode.commands.registerCommand('tunnelfy.showCloudflaredInstallInstructions', async () => {
                 await checkAndPromptCloudflared(logger, { force: true });
+            })
+        );
+
+        // The link in the empty views, which opens the walkthrough
+        context.subscriptions.push(
+            vscode.commands.registerCommand('tunnelfy.openWalkthrough', async () => {
+                try {
+                    await openWalkthrough(context.extension.id);
+                } catch (error) {
+                    const reason = error instanceof Error ? error.message : String(error);
+                    logger.warn(LogComponent.EXTENSION, `Could not open the walkthrough: ${reason}`);
+                    await Messages.showError(Messages.WALKTHROUGH_NOT_OPENED);
+                }
             })
         );
 

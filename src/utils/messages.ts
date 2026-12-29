@@ -260,6 +260,9 @@ export class Messages {
     }
   };
 
+  // Walkthrough Messages
+  static readonly WALKTHROUGH_NOT_OPENED = "The Get Started page could not be opened.";
+
   // Input Messages
   static readonly ADDRESS_INPUT_PROMPT = 
     "Enter EITHER the full address to tunnel OR just the port number if using localhost (e.g., http://localhost:8080 -or- 8080 -or- http://127.0.0.1:3000).";

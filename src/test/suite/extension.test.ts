@@ -1,19 +1,26 @@
 import * as assert from "assert";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import * as vscode from "vscode";
+import * as sinon from "sinon";
 import {
   waitForExtensionActivation,
   assertCommandAvailable,
   clearWorkspace,
+  TestExtensionContext,
 } from "./testUtils";
 import { ProfileManager } from "../../services/profileManager";
 import {
+  activate,
   deactivate,
   startReconcile,
   stopOwnedTunnels,
   DEACTIVATE_STOP_TIMEOUT_MS,
 } from "../../extension";
 import { Logger } from "../../utils/logger";
-import { createRecordingLogger } from "./fakeProcess";
+import { createRecordingLogger, tick } from "./fakeProcess";
+import { resetWalkthroughProgress } from "../../services/walkthroughProgress";
 
 // Helper function to wait between operations
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -189,6 +196,7 @@ suite("Tunnelfy Extension Test Suite", () => {
       "tunnelfy.showQuickTunnelQr",
       "tunnelfy.refreshProfiles",
       "tunnelfy.refreshQuickTunnels",
+      "tunnelfy.openWalkthrough",
     ];
 
     // Wait for commands to be registered
@@ -383,5 +391,92 @@ suite("Tunnelfy Extension Test Suite", () => {
 
   suiteTeardown(() => {
     vscode.window.showInformationMessage("Extension tests complete!");
+  });
+});
+
+suite("Get Started: the stored profile and the link", () => {
+  let sandbox: sinon.SinonSandbox;
+  let context: TestExtensionContext | undefined;
+
+  setup(() => {
+    sandbox = sinon.createSandbox();
+    resetWalkthroughProgress();
+  });
+
+  teardown(async () => {
+    if (context) {
+      // The shared logger's output channel outlives this activation
+      const logChannel = (Logger.getInstance() as unknown as { outputChannel: unknown }).outputChannel;
+      context.subscriptions.filter((item) => item !== logChannel).forEach((item) => item.dispose());
+      context = undefined;
+      await deactivate();
+    }
+    sandbox.restore();
+    resetWalkthroughProgress();
+  });
+
+  /** Activates with stand-ins for what the running extension already holds */
+  const activateWith = async (profiles: Record<string, { name: string }>) => {
+    const nothing = () => ({ dispose: () => undefined, show: () => undefined });
+    const handlers = new Map<string, () => Promise<void>>();
+    sandbox.stub(vscode.window, "registerTreeDataProvider").callsFake(nothing as never);
+    sandbox.stub(vscode.window, "createTreeView").callsFake(nothing as never);
+    sandbox.stub(vscode.window, "createStatusBarItem").callsFake(nothing as never);
+    sandbox.stub(vscode.commands, "registerCommand").callsFake(((id: string, handler: () => Promise<void>) => {
+      handlers.set(id, handler);
+      return nothing();
+    }) as never);
+    const execute = sandbox.stub(vscode.commands, "executeCommand").resolves(undefined);
+
+    context = new TestExtensionContext();
+    // Not removed: the shared logger goes on writing there
+    context.extensionPath = fs.mkdtempSync(path.join(os.tmpdir(), "tunnelfy-walkthrough-"));
+    context.globalStorageUri = vscode.Uri.file(context.extensionPath);
+    await context.globalState.update("cloudflare.profiles", profiles);
+    const readSecret = sandbox.spy(context.secrets, "get");
+    await activate(context);
+    await tick();
+
+    const walkthroughCalls = () =>
+      execute.args.filter((args) => /walkthrough/i.test(`${args[0]} ${String(args[1])}`));
+    return { handlers, walkthroughCalls, readSecret };
+  };
+
+  test("a stored profile is a result of step 3 from the start, and the link reads no secret", async () => {
+    const { handlers, walkthroughCalls, readSecret } = await activateWith({ made: { name: "made" } });
+    const done = ["setContext", "tunnelfy.walkthrough.done.profile", true];
+    assert.deepStrictEqual(walkthroughCalls(), [done]);
+    // Activation reads the audit log of token copies, which holds neither a token nor a key
+    const keys = readSecret.args.map(([key]) => key);
+    assert.ok(!keys.some((key) => /^cloudflare\.(apikey|account)\./.test(key)), `read ${keys}`);
+    readSecret.resetHistory();
+
+    await handlers.get("tunnelfy.openWalkthrough")!();
+
+    assert.deepStrictEqual(walkthroughCalls(), [
+      done,
+      ["workbench.action.openWalkthrough", "test-extension#getStarted", false],
+      ["setContext", "tunnelfy.walkthrough.shown.profile", true],
+    ]);
+    assert.strictEqual(readSecret.callCount, 0, "the link read a secret");
+  });
+
+  test("with no stored profile nothing is reported", async () => {
+    const { walkthroughCalls } = await activateWith({});
+
+    assert.deepStrictEqual(walkthroughCalls(), []);
+  });
+
+  // Through the command of the running extension, so that its own wiring is what is tried
+  test("a walkthrough that cannot be opened is said so", async () => {
+    await waitForExtensionActivation();
+    const showError = sandbox.stub(vscode.window, "showErrorMessage").resolves(undefined);
+    const execute = sandbox.stub(vscode.commands, "executeCommand").callThrough();
+    const open = execute.withArgs("workbench.action.openWalkthrough").rejects(new Error("no walkthroughs here"));
+
+    await vscode.commands.executeCommand("tunnelfy.openWalkthrough");
+
+    assert.deepStrictEqual(open.args, [["workbench.action.openWalkthrough", "Willbot.tunnelfy#getStarted", false]]);
+    assert.deepStrictEqual(showError.args, [["The Get Started page could not be opened."]]);
   });
 });

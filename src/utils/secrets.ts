@@ -40,13 +40,16 @@ export function hasUnreadablePassword(address: string): boolean {
 
 /**
  * The address as it may be shown and stored, with "[redacted]" for its user name and password.
- * Earlier versions stored addresses that are refused now; of one that is cut apart, all up to the
- * last "@" goes.
+ * Earlier versions stored addresses that are refused now; of one that is cut apart only the scheme
+ * stays: what is left behind the last "@" can look like a target, and is not the one.
  */
 export function addressWithoutPassword(address: string): string {
   const start = SCHEME_AND_ALL_SLASHES.exec(address)?.[0] ?? "";
   const rest = address.slice(start.length);
-  const at = isCutApart(rest) ? rest.lastIndexOf("@") : HOST_PART.exec(rest)![0].lastIndexOf("@");
+  if (isCutApart(rest)) {
+    return `${start}[redacted]`;
+  }
+  const at = HOST_PART.exec(rest)![0].lastIndexOf("@");
   return at < 0 ? address : `${start}[redacted]${rest.slice(at)}`;
 }
 

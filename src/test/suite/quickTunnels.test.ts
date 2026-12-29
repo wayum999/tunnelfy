@@ -180,6 +180,20 @@ suite("Quick Tunnels Test Suite", () => {
     }
   });
 
+  test("the tooltip names no target for a stored address that is cut apart (TUNNEL-117)", () => {
+    const stored = [
+      "http://localhost:3000/pkg@1.0",
+      "http://localhost:8080/?email=a@example.com",
+      "http://localhost:8080/x@localhost:3000",
+    ];
+    const lines = stored.map((address) => {
+      const item = new QuickTunnelTreeItem("quick-8080-1", 8080, "running", address, "https://a.trycloudflare.com");
+      return (item.tooltip as vscode.MarkdownString).value.split("\n").find((line) => line.startsWith("**Local URL**"));
+    });
+
+    assert.deepStrictEqual(lines, stored.map(() => "**Local URL**: [http://[redacted]](http://[redacted])"));
+  });
+
   // Group validation tests that don't need actual tunnel creation
   suite("Validation Tests", () => {
     test("should validate port numbers", async function () {

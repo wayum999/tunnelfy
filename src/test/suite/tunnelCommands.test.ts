@@ -127,6 +127,24 @@ suite("Tunnel commands", () => {
       assert.deepStrictEqual(items.map((i) => i.detail), ["Target: http://[redacted]@localhost:3000"]);
     });
 
+    // Saved by an earlier version. What is left behind the "@" can look like another target
+    test("of a stored address that is cut apart only the scheme is listed (TUNNEL-117)", async () => {
+      const stored = [
+        "http://localhost:3000/pkg@1.0",
+        "http://localhost:8080/?email=a@example.com",
+        "http://localhost:8080/x@localhost:3000",
+      ];
+      const details: Array<string | undefined> = [];
+      for (const target of stored) {
+        const [item] = await ownedTunnelStopItems(
+          { listOwnedTunnels: () => [{ ...owned, target }] } as any,
+          { listTunnels: async () => cloudflareTunnels } as any,
+        );
+        details.push(item.detail);
+      }
+      assert.deepStrictEqual(details, stored.map(() => "Target: http://[redacted]"));
+    });
+
     test("a tunnel id with several tracked processes is listed once", async () => {
       const items = await ownedTunnelStopItems(
         { listOwnedTunnels: () => [owned, { ...owned, pid: 102 }] } as any,

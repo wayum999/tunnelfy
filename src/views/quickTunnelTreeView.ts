@@ -7,7 +7,7 @@ import {
   logStartFailure,
 } from "../services/cloudflared";
 import { Logger, LogComponent } from "../utils/logger";
-import { rememberUrlPassword, withoutUrlPassword } from "../utils/secrets";
+import { addressWithoutPassword } from "../utils/secrets";
 
 /**
  * Represents a quick tunnel item in the tree view
@@ -31,10 +31,7 @@ export class QuickTunnelTreeItem extends vscode.TreeItem {
     this.tooltip = new vscode.MarkdownString();
     this.tooltip.appendMarkdown(`**${label}**\n\n`);
     if (url) {
-      // Told of the address, the rule also removes a password with a space in it, as of a tunnel
-      // adopted from an earlier window
-      rememberUrlPassword(url);
-      const local = withoutUrlPassword(url);
+      const local = addressWithoutPassword(url);
       this.tooltip.appendMarkdown(`**Local URL**: [${local}](${local})\n\n`);
     }
     if (tunnelUrl) {

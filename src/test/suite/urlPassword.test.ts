@@ -13,7 +13,7 @@ import * as cloudflaredUtils from "../../utils/cloudflaredUtils";
 import * as listeningPorts from "../../services/listeningPorts";
 import { Logger, LogComponent } from "../../utils/logger";
 import { Messages } from "../../utils/messages";
-import { hasAtWithoutScheme, rememberUrlPassword } from "../../utils/secrets";
+import { hasUnreadablePassword, rememberUrlPassword } from "../../utils/secrets";
 import { TunnelTreeItem } from "../../views/tunnelTreeView";
 import { createFakeKill, createFakeSpawn, createRecordingLogger, FakeChild, FakeSpawn, wait } from "./fakeProcess";
 import { TestMemento } from "./testUtils";
@@ -224,6 +224,21 @@ suite("A target address's password in a tunnel's own log (TUNNEL-114)", () => {
 
     assert.strictEqual(await written(), "url:http://[redacted]@localhost\n".repeat(forms.length));
   });
+
+  // cloudflared quotes some lines as Go does, which writes what is not printable as an escape
+  for (const [name, character, escape] of [
+    ["a non-breaking space", "\u00a0", "\\u00a0"],
+    ["a tab", "\t", "\\t"],
+  ] as const) {
+    test(`it is left out where ${name} in it is printed as an escape (TUNNEL-117)`, async () => {
+      const address = `http://user:made${character}up-escaped@localhost:8080`;
+      tunnelLogger.protectOutput(TUNNEL_ID, address);
+
+      append(refused(address.replace(character, escape)));
+
+      assert.strictEqual(await written(), refused("http://[redacted]@localhost:8080"));
+    });
+  }
 
   test("a user name without a password is left out too", async () => {
     tunnelLogger.protectOutput(TUNNEL_ID, "http://made up nine@localhost");
@@ -585,6 +600,27 @@ suite("Addresses the two address boxes refuse (TUNNEL-114)", () => {
   ];
 
   for (const [kind, boxCheck] of addressBoxes) {
+    test(`a password that cuts the host part apart is refused by the box for a ${kind} (TUNNEL-117)`, async () => {
+      const check = await boxCheck();
+
+      for (const address of [
+        "http://user:12/34@localhost",
+        "http://user:12#34@localhost",
+        "http://user:12?34@localhost",
+        "http://user:12\\34@localhost",
+        "http://user:/made-up@localhost:8080",
+        "tcp://user:/made-up@localhost:8080",
+        "http://user:?made/up@localhost",
+        "http://user:#made/up@localhost",
+        "http://user:\\made/up@localhost",
+        "tcp:////user:made-up@localhost:22",
+        "tcp:///user:made-up@localhost:22",
+        "ssh:////user:made-up@localhost:22",
+      ]) {
+        assert.strictEqual(check(address), Messages.ADDRESS_INPUT_VALIDATION_ERROR, `"${address}"`);
+      }
+    });
+
     test(`a slash in the password is refused by the box for a ${kind}, a space is not`, async () => {
       const check = await boxCheck();
 
@@ -598,7 +634,7 @@ suite("Addresses the two address boxes refuse (TUNNEL-114)", () => {
       for (const address of REFUSED_WITH_AN_AT) {
         assert.strictEqual(check(address), Messages.ADDRESS_INPUT_VALIDATION_ERROR, `"${address}"`);
         // The box refuses most of these for their form too, so the rule about passwords is also asked
-        assert.ok(hasAtWithoutScheme(address), `"${address}"`);
+        assert.ok(hasUnreadablePassword(address), `"${address}"`);
       }
     });
 

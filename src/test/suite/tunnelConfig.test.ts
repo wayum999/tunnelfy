@@ -212,4 +212,84 @@ suite("TunnelConfig Test Suite", () => {
     // A file it cannot parse is left alone rather than aborting the sweep
     assert.strictEqual(fs.readFileSync(unparsable, "utf8"), "{not json");
   });
+
+  // TUNNEL-117: nothing reads the password back, so it is not written. All of them are made up.
+  const configWith = (service: string): TunnelConfigData => ({
+    ...sampleConfig,
+    ingress: [{ hostname: "test.example.com", service }, { service: "http_status:404" }],
+  });
+  const servicesIn = (name: string): string[] =>
+    JSON.parse(fs.readFileSync(path.join(configDir, `${name}.json`), "utf8")).ingress.map(
+      (rule: { service: string }) => rule.service,
+    );
+
+  test("saveTunnelConfig never writes the password of a local address", async () => {
+    const config = configWith("http://admin:made-up-saved@localhost:8080");
+
+    await tunnelConfig.saveTunnelConfig("test-tunnel", config);
+
+    assert.deepStrictEqual(servicesIn("test-tunnel"), ["http://[redacted]@localhost:8080", "http_status:404"]);
+    // The caller's object is not mutated: the tunnel is started with the address as typed
+    assert.strictEqual(config.ingress[0].service, "http://admin:made-up-saved@localhost:8080");
+  });
+
+  test("loadTunnelConfig rewrites a file that holds a password", async () => {
+    const file = path.join(configDir, "old.json");
+    fs.writeFileSync(file, JSON.stringify(configWith("http://admin:made-up-loaded@localhost:8080")));
+
+    const loaded = await tunnelConfig.loadTunnelConfig("old");
+
+    assert.strictEqual(loaded?.ingress[0].service, "http://[redacted]@localhost:8080");
+    assert.strictEqual(servicesIn("old")[0], "http://[redacted]@localhost:8080");
+  });
+
+  test("constructing TunnelConfig removes passwords that earlier versions wrote", () => {
+    // What is on disk, and what is left of it. The later forms are refused by the boxes now
+    const stored: ReadonlyArray<readonly [string, string]> = [
+      ["http://admin:made-up@localhost:8080", "http://[redacted]@localhost:8080"],
+      ["http://admin:made up@localhost:8080", "http://[redacted]@localhost:8080"],
+      ["http://made-up-name@localhost", "http://[redacted]@localhost"],
+      ["http://a:made@up@localhost", "http://[redacted]@localhost"],
+      ["http://a:made-up@localhost:5173/@vite/client", "http://[redacted]@localhost:5173/@vite/client"],
+      ["http://user:12/34@localhost", "http://[redacted]@localhost"],
+      ["http://user:12#34@localhost", "http://[redacted]@localhost"],
+      ["http://user:12\\34@localhost", "http://[redacted]@localhost"],
+      ["http://user:/made-up@localhost:8080", "http://[redacted]@localhost:8080"],
+      ["tcp://user:?made/up@localhost:22", "tcp://[redacted]@localhost:22"],
+      ["tcp:////user:made-up@localhost:22", "tcp:////[redacted]@localhost:22"],
+      ["http:////user:made-up@localhost", "http:////[redacted]@localhost"],
+      ["admin:made-up@localhost:8080", "[redacted]@localhost:8080"],
+      ["admin:/made-up@localhost", "[redacted]@localhost"],
+    ];
+    stored.forEach(([service], index) =>
+      fs.writeFileSync(path.join(configDir, `old-${index}.json`), JSON.stringify(configWith(service))),
+    );
+
+    new TunnelConfig(mockContext, mockLogger, testWorkspaceDir);
+
+    assert.deepStrictEqual(
+      stored.map(([service], index) => [service, servicesIn(`old-${index}`)[0]]),
+      stored.map(([service, left]) => [service, left]),
+    );
+  });
+
+  test("constructing TunnelConfig does not rewrite a file without a password", () => {
+    const addresses = [
+      "http://localhost:8080",
+      "http://localhost:5173/@vite/client",
+      "localhost:5173/@vite/client",
+      "http://[::1]:3000",
+      "http://[redacted]@localhost:8080",
+      "http_status:404",
+    ];
+    // Written on one line, which a rewrite would not keep
+    const texts = addresses.map((service) => JSON.stringify(configWith(service)));
+    texts.forEach((text, index) => fs.writeFileSync(path.join(configDir, `plain-${index}.json`), text));
+
+    new TunnelConfig(mockContext, mockLogger, testWorkspaceDir);
+
+    texts.forEach((text, index) =>
+      assert.strictEqual(fs.readFileSync(path.join(configDir, `plain-${index}.json`), "utf8"), text),
+    );
+  });
 });

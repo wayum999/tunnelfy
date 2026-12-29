@@ -119,6 +119,14 @@ suite("Tunnel commands", () => {
       assert.deepStrictEqual(items.map((i) => [i.tunnelId, i.label]), [["mine", "My Tunnel"]]);
     });
 
+    test("the target is listed without its user name and password (TUNNEL-117)", async () => {
+      const items = await ownedTunnelStopItems(
+        { listOwnedTunnels: () => [{ ...owned, target: "http://admin:made-up-listed@localhost:3000" }] } as any,
+        { listTunnels: async () => cloudflareTunnels } as any,
+      );
+      assert.deepStrictEqual(items.map((i) => i.detail), ["Target: http://[redacted]@localhost:3000"]);
+    });
+
     test("a tunnel id with several tracked processes is listed once", async () => {
       const items = await ownedTunnelStopItems(
         { listOwnedTunnels: () => [owned, { ...owned, pid: 102 }] } as any,
@@ -910,6 +918,20 @@ suite("Tunnel commands", () => {
         assert.ok(window.texts.some((shown) => shown.includes(address)), JSON.stringify(window.texts));
       });
     }
+
+    test("a permanent tunnel's password reaches cloudflared, not the screen or the disk (TUNNEL-117)", async () => {
+      typed = "http://user:made up started@localhost:8080";
+      const clean = "http://[redacted]@localhost:8080";
+
+      await commands["tunnelfy.startTunnel"]();
+
+      assert.deepStrictEqual(spawn.children[0].args, ["tunnel", "--no-autoupdate", "--url", typed, "run"]);
+      assert.deepStrictEqual(savedServices(), [clean]);
+      assert.deepStrictEqual(manager.listOwnedTunnels().map((tunnel) => tunnel.target), [clean]);
+      assert.ok(window.texts.some((shown) => shown.includes(`(target: ${clean})`)), JSON.stringify(window.texts));
+      assert.ok(!window.texts.join("\n").includes("made up"), JSON.stringify(window.texts));
+      assert.strictEqual((await manager.stopTunnel("tunnel-id")).outcome, "stopped");
+    });
 
     const refused = [
       "22/tcp",

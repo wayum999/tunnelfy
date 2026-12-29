@@ -91,3 +91,59 @@ suite("Reading a typed port or address (TUNNEL-115)", () => {
     assertRefused(["localhost:5173/@vite/client", "user@localhost:8080", "made-up:pass@localhost:8080"]);
   });
 });
+
+// TUNNEL-117: "/", "?", "#" or "\" in a password ends the host part, so what was typed as a user
+// name and a password is read as a host and a path, and nothing knows there is a password. All
+// passwords are made up.
+suite("Typed addresses with an @ after the host part (TUNNEL-117)", () => {
+  function assertRefused(texts: readonly string[]): void {
+    for (const typed of texts) {
+      assert.strictEqual(readLocalAddress(typed), undefined, JSON.stringify(typed));
+    }
+  }
+
+  test("a slash after digits in a password is refused", () => {
+    assertRefused(["http://user:12/34@localhost"]);
+  });
+
+  test("a #, ? or backslash after digits in a password is refused", () => {
+    assertRefused(["http://user:12#34@localhost", "http://user:12?34@localhost", "http://user:12\\34@localhost"]);
+  });
+
+  test("a password that begins with a slash is refused", () => {
+    assertRefused(["http://user:/made-up@localhost:8080", "tcp://user:/made-up@localhost:8080"]);
+  });
+
+  test("a password that begins with ?, # or a backslash is refused", () => {
+    assertRefused([
+      "http://user:?made/up@localhost",
+      "http://user:#made/up@localhost",
+      "http://user:\\made/up@localhost",
+    ]);
+  });
+
+  test("a user name behind more slashes than two is refused", () => {
+    assertRefused([
+      "tcp:////user:made-up@localhost:22",
+      "tcp:///user:made-up@localhost:22",
+      "ssh:////user:made-up@localhost:22",
+    ]);
+  });
+
+  test("an @ directly behind a slash of the path is accepted", () => {
+    const address = "http://localhost:5173/@vite/client";
+    assert.strictEqual(readLocalAddress(address), address);
+  });
+
+  test("a user name and password before the host are accepted", () => {
+    const address = "http://user:made-up@localhost:8080";
+    assert.strictEqual(readLocalAddress(address), address);
+  });
+
+  test("the ordinary forms of a port and an address are accepted", () => {
+    assert.strictEqual(readLocalAddress("http://localhost:8080/path"), "http://localhost:8080/path");
+    assert.strictEqual(readLocalAddress("8080"), 8080);
+    assert.strictEqual(readLocalAddress("localhost:8080"), "http://localhost:8080");
+    assert.strictEqual(readLocalAddress("[::1]:8080"), "http://[::1]:8080");
+  });
+});

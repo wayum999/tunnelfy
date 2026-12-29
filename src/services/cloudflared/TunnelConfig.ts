@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Logger, LogComponent } from '../../utils/logger';
+import { addressWithoutPassword } from '../../utils/secrets';
 
 /**
  * Interface defining the structure of a tunnel configuration
@@ -22,7 +23,10 @@ export interface TunnelConfigData {
         /** Account tag from Cloudflare */
         accountTag: string;
     };
-    /** Array of ingress rules defining how traffic is routed */
+    /**
+     * Array of ingress rules defining how traffic is routed. Like the token, the password of a local
+     * address is not stored: cloudflared never reads this file.
+     */
     ingress: Array<{
         /** Optional hostname for the ingress rule */
         hostname?: string;
@@ -76,24 +80,61 @@ export class TunnelConfig {
     }
 
     /**
-     * Migration: earlier versions wrote the tunnel token into every config file.
-     * Rewrites each stored config without it, once per activation.
+     * Replaces the user name and password of every local address in a parsed config. The rules are
+     * replaced, not changed: a caller's own objects keep the address as typed.
+     * @returns true if there was one to replace
+     */
+    private static stripPasswords(config: any): boolean {
+        if (!Array.isArray(config?.ingress)) {
+            return false;
+        }
+        let found = false;
+        config.ingress = config.ingress.map((rule: any) => {
+            if (typeof rule?.service !== 'string') {
+                return rule;
+            }
+            const service = addressWithoutPassword(rule.service);
+            if (service === rule.service) {
+                return rule;
+            }
+            found = true;
+            return { ...rule, service };
+        });
+        return found;
+    }
+
+    /**
+     * Removes from a parsed config what may not be on disk
+     * @returns what was removed, or nothing
+     */
+    private static scrub(config: any): string | undefined {
+        const removed = [
+            TunnelConfig.stripSecret(config) ? 'tunnel token' : '',
+            TunnelConfig.stripPasswords(config) ? 'address password' : '',
+        ].filter(Boolean);
+        return removed.length ? removed.join(' and ') : undefined;
+    }
+
+    /**
+     * Migration: earlier versions wrote the tunnel token into every config file, and local
+     * addresses with their password. Rewrites each such config without them, once per activation.
      */
     private scrubStoredSecrets(): void {
         let files: string[];
         try {
             files = fs.readdirSync(this.configDir).filter(file => file.endsWith('.json'));
         } catch (error) {
-            this.logger.error(LogComponent.TUNNEL, `Failed to list tunnel configs for token migration: ${error}`);
+            this.logger.error(LogComponent.TUNNEL, `Failed to list tunnel configs for migration: ${error}`);
             return;
         }
         for (const file of files) {
             const filePath = path.join(this.configDir, file);
             try {
                 const config = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-                if (TunnelConfig.stripSecret(config)) {
+                const removed = TunnelConfig.scrub(config);
+                if (removed) {
                     fs.writeFileSync(filePath, JSON.stringify(config, null, 2), 'utf8');
-                    this.logger.info(LogComponent.TUNNEL, `Removed stored tunnel token from config ${file}`);
+                    this.logger.info(LogComponent.TUNNEL, `Removed stored ${removed} from config ${file}`);
                 }
             } catch (error) {
                 this.logger.error(LogComponent.TUNNEL, `Failed to migrate tunnel config ${file}: ${error}`);
@@ -119,9 +160,9 @@ export class TunnelConfig {
      */
     async saveTunnelConfig(tunnelId: string, config: TunnelConfigData): Promise<void> {
         const configPath = this.getTunnelConfigPath(tunnelId);
-        // Never persist a token, whatever the caller handed us.
+        // Never persist a token or a password, whatever the caller handed us.
         const sanitized = { ...config, credentials: { ...config.credentials } };
-        TunnelConfig.stripSecret(sanitized);
+        TunnelConfig.scrub(sanitized);
         try {
             await fs.promises.writeFile(
                 configPath,
@@ -145,12 +186,13 @@ export class TunnelConfig {
         try {
             const configData = await fs.promises.readFile(configPath, 'utf8');
             const config = JSON.parse(configData);
-            if (TunnelConfig.stripSecret(config)) {
+            const removed = TunnelConfig.scrub(config);
+            if (removed) {
                 try {
                     await fs.promises.writeFile(configPath, JSON.stringify(config, null, 2), 'utf8');
-                    this.logger.info(LogComponent.TUNNEL, `Removed stored tunnel token from config for tunnel ${tunnelId}`);
+                    this.logger.info(LogComponent.TUNNEL, `Removed stored ${removed} from config for tunnel ${tunnelId}`);
                 } catch (writeError) {
-                    this.logger.error(LogComponent.TUNNEL, `Failed to remove stored tunnel token for tunnel ${tunnelId}: ${writeError}`);
+                    this.logger.error(LogComponent.TUNNEL, `Failed to remove stored ${removed} for tunnel ${tunnelId}: ${writeError}`);
                 }
             }
             return config as TunnelConfigData;

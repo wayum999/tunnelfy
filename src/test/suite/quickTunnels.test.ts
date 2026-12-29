@@ -437,6 +437,17 @@ suite("Quick Tunnels Test Suite", () => {
       assert.deepStrictEqual((await manager.getQuickTunnels()).map((t) => t.tunnelId), [healthy.tunnelId]);
     });
 
+    // A spawn that fails leaves no process, so no registry event ends the wait for it
+    for (const behaviour of ["error", "throw"] as const) {
+      test(`a start that fails (spawn ${behaviour}) leaves no wait for its connection (TUNNEL-101)`, async () => {
+        spawn.queue.push(behaviour);
+
+        await assert.rejects(manager.createQuickTunnel(8080));
+
+        assert.strictEqual((manager as any).connectionWaits.size, 0);
+      });
+    }
+
     test("two quick tunnels on one port are stopped independently by id (5.2)", async () => {
       const first = await startHealthy(8080);
       const second = await startHealthy(8080);

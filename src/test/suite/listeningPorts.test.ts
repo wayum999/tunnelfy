@@ -340,6 +340,23 @@ suite("Listening ports: which ones are offered", () => {
     assert.deepStrictEqual(ports(listeners, [100, 99, 7000]), [3008, 3009]);
   });
 
+  for (const [what, insiders] of [
+    ["a program named code-insiders", [listener(3000, "code-insiders")]],
+    ["a program named Code - Insiders", [listener(3000, "Code - Insiders"), listener(3001, "Code - Insiders.exe")]],
+    [
+      "a Code - Insiders Helper",
+      [listener(3000, "Code - Insiders Helper"), listener(3001, "Code - Insiders Helper (Plugin)")],
+    ],
+    [
+      "a program run from a .vscode-server-insiders folder",
+      [{ ...listener(3000, "node"), path: "/home/someone/.vscode-server-insiders/bin/abc/node" }],
+    ],
+  ] as const) {
+    test(`no port of VS Code Insiders: ${what}`, () => {
+      assert.deepStrictEqual(ports([...insiders]), []);
+    });
+  }
+
   test("each port once, in ascending order, with a program's name if any listener has one", () => {
     const listeners = [
       listener(8080),

@@ -84,6 +84,12 @@ const NOT_OFFERED_PROGRAMS = new Set(
   ].map((name) => name.toLowerCase()),
 );
 
+/** VS Code and VS Code Insiders, in lower case; each also has helpers, whose names go on */
+const EDITOR_PROGRAMS = new Set(["code", "code-insiders", "code - insiders"]);
+const EDITOR_HELPERS = ["code helper", "code - insiders helper"];
+/** The folders a remote VS Code runs from on Linux */
+const EDITOR_SERVER_FOLDERS = [".vscode-server", ".vscode-server-insiders"];
+
 /** A Python debugger's port; other programs on it are offered */
 const PYTHON_DEBUGGER_PORT = 5678;
 
@@ -186,7 +192,7 @@ function rulesOutItsPort(listener: Listener, ownPids: ReadonlySet<number>): bool
   if (listener.pid !== undefined && ownPids.has(listener.pid)) {
     return true;
   }
-  if (listener.path?.split("/").includes(".vscode-server")) {
+  if (listener.path?.split("/").some((folder) => EDITOR_SERVER_FOLDERS.includes(folder))) {
     return true;
   }
   const name = listener.program?.toLowerCase().replace(/\.exe$/, "");
@@ -195,8 +201,8 @@ function rulesOutItsPort(listener: Listener, ownPids: ReadonlySet<number>): bool
   }
   return (
     NOT_OFFERED_PROGRAMS.has(name) ||
-    name === "code" ||
-    name.startsWith("code helper") ||
+    EDITOR_PROGRAMS.has(name) ||
+    EDITOR_HELPERS.some((helper) => name.startsWith(helper)) ||
     (listener.port === PYTHON_DEBUGGER_PORT && name.startsWith("python"))
   );
 }

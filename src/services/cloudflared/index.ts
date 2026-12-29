@@ -15,6 +15,8 @@ export {
   type CloudflareTunnel,
   type TunnelEvent,
   type TunnelEventType,
+  type QuickTunnelConnection,
+  type QuickTunnelResult,
   CloudflaredNotFoundError,
   ExplainedStartError,
   logStartFailure,

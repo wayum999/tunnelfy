@@ -30,6 +30,8 @@ export class Messages {
     "Active profile updated successfully";
   static readonly NO_PROFILES_FOUND =
     "No Cloudflare accounts found for this API key";
+  static readonly NO_ACTIVE_PROFILE =
+    "No active profile found. Create one with Tunnelfy: Create Profile, or choose one in the Profiles view.";
 
   // Tunnel Messages
   static readonly TUNNEL_CREATED = (name: string) =>
@@ -60,12 +62,20 @@ export class Messages {
   static readonly TUNNEL_URL_COPIED = "Tunnel URL copied to clipboard";
   static readonly NO_TUNNEL_URL = "No tunnel URL available";
   static readonly TUNNELS_REFRESHED = "Tunnel list has been refreshed.";
+  static readonly NO_TUNNELS_FOR_SERVICE =
+    "No tunnels available. Create one with Tunnelfy: Create Tunnel. If no profile is active, create or choose one first.";
   static readonly TUNNEL_LIST_FAILED = (error: unknown) =>
     failed("Could not load tunnels from Cloudflare", error);
   static readonly ERROR_REFRESH_TUNNELS = (error: unknown) =>
     failed("Failed to refresh tunnel list", error);
 
   // Quick Tunnel Messages
+  static readonly QUICK_TUNNEL_BOX_TITLE = "Which port or address should the tunnel serve?";
+  static readonly QUICK_TUNNEL_BOX_PLACEHOLDER =
+    "Type a port or an address (8080, http://127.0.0.1:3000), or pick one";
+  static readonly QUICK_TUNNEL_BOX_PICK = "Type a port or address, or pick one below";
+  static readonly QUICK_TUNNEL_BOX_PORT = "Use this port";
+  static readonly QUICK_TUNNEL_BOX_ADDRESS = "Use this address";
   static readonly QUICK_TUNNEL_STARTING = (
     name?: string,
     portOrUrl?: string | number,
@@ -84,8 +94,32 @@ export class Messages {
     }
     return `Quick tunnel${name ? ` "${name}"` : ""} created successfully for ${portOrUrl}`;
   };
+  /** How the messages about a tunnel that has started name it */
+  private static readonly QUICK_TUNNEL_SUBJECT = (name?: string) => `Quick tunnel${name ? ` "${name}"` : ""}`;
+  // The ready message: one of these two, then one of the three about the clipboard
   static readonly QUICK_TUNNEL_RUNNING = (url: string, name?: string) =>
-    `Quick tunnel${name ? ` "${name}"` : ""} is running at ${url}`;
+    `${Messages.QUICK_TUNNEL_SUBJECT(name)} is running at ${url}.`;
+  static readonly QUICK_TUNNEL_NOT_CONNECTED = (url: string, name?: string) =>
+    `${Messages.QUICK_TUNNEL_SUBJECT(name)} has the address ${url}, ` +
+    "but it is not connected to Cloudflare yet, so the address may not work.";
+  static readonly QUICK_TUNNEL_ADDRESS_COPIED = "The address is on your clipboard.";
+  static readonly QUICK_TUNNEL_COPY_FAILED = "The address could not be copied to your clipboard.";
+  static readonly QUICK_TUNNEL_TOKEN_KEPT =
+    "The address was not copied, because your clipboard holds a tunnel token. Click the tunnel's row to copy it.";
+  static readonly QUICK_TUNNEL_ENDED_EARLY = (name?: string) =>
+    `${Messages.QUICK_TUNNEL_SUBJECT(name)} stopped before it connected to Cloudflare. Its address does not work.`;
+  // Open and Show QR Code, from the ready message, a row or the Command Palette
+  static readonly QUICK_TUNNEL_OPEN_ACTION = "Open";
+  static readonly QUICK_TUNNEL_PICK_OPEN = "Select a quick tunnel to open";
+  static readonly QUICK_TUNNEL_NONE =
+    "No quick tunnel is running. Start one with Tunnelfy: Create Quick Tunnel.";
+  static readonly QUICK_TUNNEL_GONE = "That quick tunnel has stopped, so its address no longer works.";
+  static readonly QUICK_TUNNEL_NOT_OPENED = (url: string) => `The browser was not opened. The address is ${url}.`;
+  static readonly QUICK_TUNNEL_QR_ACTION = "Show QR Code";
+  static readonly QUICK_TUNNEL_PICK_QR = "Select a quick tunnel to show as a QR code";
+  static readonly QUICK_TUNNEL_QR_TITLE = (port: number, name?: string) => `QR code: ${name || `Port ${port}`}`;
+  static readonly QUICK_TUNNEL_QR_SCAN = "Scan this with your phone's camera.";
+  static readonly QUICK_TUNNEL_QR_STOPPED = "This quick tunnel has stopped. Its address no longer works.";
   static readonly QUICK_TUNNEL_STOPPED = (
     name?: string,
     port?: string | number,
@@ -232,6 +266,9 @@ export class Messages {
     }
   };
 
+  // Walkthrough Messages
+  static readonly WALKTHROUGH_NOT_OPENED = "The Get Started page could not be opened.";
+
   // Input Messages
   static readonly ADDRESS_INPUT_PROMPT = 
     "Enter EITHER the full address to tunnel OR just the port number if using localhost (e.g., http://localhost:8080 -or- 8080 -or- http://127.0.0.1:3000).";
@@ -303,8 +340,8 @@ export class Messages {
   };
 
   // Helper methods for showing messages
-  static async showInfo(message: string): Promise<void> {
-    await vscode.window.showInformationMessage(message);
+  static async showInfo(message: string, ...items: string[]): Promise<string | undefined> {
+    return await vscode.window.showInformationMessage(message, ...items);
   }
 
   static async showWarning(

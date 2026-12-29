@@ -88,6 +88,49 @@ suite("No secret in the Output panel or the log file", () => {
       async () => new Response(body, { status, headers: { "content-type": contentType } }),
     );
 
+  test("a log file that cannot be opened leaves the Output panel working", async () => {
+    const other = path.join(folder, "other");
+    // A folder with the name of the log file: opening it fails, and only after the logger is made
+    fs.mkdirSync(path.join(other, "logs", "extension.log"), { recursive: true });
+    shared.instance = undefined;
+    const withoutFile = Logger.initialize({ extensionPath: other, subscriptions: [] } as unknown as vscode.ExtensionContext);
+    const stream = (withoutFile as unknown as { fileStream: fs.WriteStream }).fileStream;
+
+    withoutFile.info(LogComponent.COMMAND, "before the failure");
+    await new Promise((resolve) => stream.once("close", resolve));
+    withoutFile.info(LogComponent.COMMAND, "after the failure");
+
+    assert.ok(panel.some((line) => line.endsWith("before the failure")));
+    assert.ok(panel.some((line) => line.endsWith("after the failure")));
+  });
+
+  test("a log folder that cannot be created leaves the Output panel working", () => {
+    // An ordinary file where the extension's folder should be: no folder can be made inside it
+    const notAFolder = path.join(folder, "file");
+    fs.writeFileSync(notAFolder, "");
+    // In the extension host console.error cannot be assigned to, so stub() would not replace it
+    const consoleError = sandbox.fake();
+    sandbox.replaceGetter(console, "error", () => consoleError);
+    shared.instance = undefined;
+    const withoutFile = Logger.initialize({ extensionPath: notAFolder, subscriptions: [] } as unknown as vscode.ExtensionContext);
+
+    withoutFile.info(LogComponent.COMMAND, "an ordinary line");
+    withoutFile.error(LogComponent.COMMAND, "an error line");
+
+    assert.ok(panel.some((line) => line.endsWith("an ordinary line")));
+    assert.ok(panel.some((line) => line.endsWith("an error line")));
+    assert.strictEqual((withoutFile as unknown as { fileStream: fs.WriteStream | null }).fileStream, null);
+    sinon.assert.calledOnceWithMatch(consoleError, "Failed to create the log folder:");
+  });
+
+  test("a second initialize closes the first log file", async () => {
+    const first = (logger as unknown as { fileStream: fs.WriteStream }).fileStream;
+    Logger.initialize({ extensionPath: folder, subscriptions: [] } as unknown as vscode.ExtensionContext);
+
+    assert.ok(first.writableEnded);
+    await new Promise((resolve) => first.closed ? resolve(undefined) : first.once("close", resolve));
+  });
+
   test("an API key that cannot be sent as a header", async () => {
     const api = apiService();
     await api.setApiKey("SECRETFIRST\nSECRETSECOND");

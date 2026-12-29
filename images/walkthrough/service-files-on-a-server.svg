@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 320">
+  <path d="M62 24 H116 L138 46 V120 H62 Z M116 24 V46 H138" fill="none" stroke="var(--vscode-foreground)" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M78 62 H122 M78 80 H122 M78 98 H106" fill="none" stroke="var(--vscode-foreground)" stroke-width="3" stroke-linecap="round"/>
+
+  <path d="M62 164 H116 L138 186 V260 H62 Z M116 164 V186 H138" fill="none" stroke="var(--vscode-foreground)" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M89 220 V211 C89 196 111 196 111 211 V220" fill="none" stroke="var(--vscode-textLink-foreground)" stroke-width="3"/>
+  <rect x="82" y="220" width="36" height="26" rx="4" fill="var(--vscode-textLink-foreground)"/>
+
+  <path d="M204 144 H286 M274 132 L286 144 L274 156" fill="none" stroke="var(--vscode-textLink-foreground)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <rect x="322" y="70" width="116" height="150" rx="8" fill="none" stroke="var(--vscode-foreground)" stroke-width="3"/>
+  <path d="M322 120 H438 M322 170 H438" fill="none" stroke="var(--vscode-foreground)" stroke-width="3"/>
+  <circle cx="344" cy="95" r="5" fill="var(--vscode-foreground)"/>
+  <circle cx="344" cy="145" r="5" fill="var(--vscode-foreground)"/>
+  <circle cx="344" cy="195" r="5" fill="var(--vscode-foreground)"/>
+  <path d="M376 95 H416 M376 145 H416 M376 195 H416" fill="none" stroke="var(--vscode-foreground)" stroke-width="3" stroke-linecap="round"/>
+
+  <text x="100" y="148" fill="var(--vscode-foreground)" font-family="var(--vscode-font-family)" font-size="22" text-anchor="middle">Service file</text>
+  <text x="100" y="290" fill="var(--vscode-foreground)" font-family="var(--vscode-font-family)" font-size="22" text-anchor="middle">Token (private)</text>
+  <text x="380" y="254" fill="var(--vscode-foreground)" font-family="var(--vscode-font-family)" font-size="22" text-anchor="middle">Server</text>
+</svg>

@@ -20,6 +20,7 @@ import { SystemServiceGenerator } from "../../services/systemServiceGenerator";
 import { ServiceGenerator } from "../../services/serviceGenerator";
 import { TunnelManager } from "../../services/cloudflared";
 import { CloudflareApiService } from "../../services/cloudflareApi";
+import * as walkthroughProgress from "../../services/walkthroughProgress";
 
 // Not a real token: generators only copy it into the env file.
 const FAKE_TOKEN = "fake-tunnel-token-for-tests";
@@ -359,5 +360,116 @@ suite("Service file generators", () => {
     );
     assert.deepStrictEqual(fs.readdirSync(workspaceRoot), []);
     assert.deepStrictEqual(fs.readdirSync(path.dirname(workspaceRoot)).filter((f) => f.includes("evil")), []);
+  });
+});
+
+// stepReached is a stand-in: what is reported is recorded, and no context key is set
+suite("The Get Started step of the service files", () => {
+  let workspaceRoot: string;
+  let reached: sinon.SinonStub;
+  let confirm: sinon.SinonStub;
+  let warning: sinon.SinonStub;
+  let openDocument: sinon.SinonStub;
+  let getTunnelToken: sinon.SinonStub;
+  let folder: sinon.SinonStub;
+  let generator: ServiceGenerator;
+
+  const workspaceAt = (dir: string) => ({ uri: vscode.Uri.file(dir), name: "test", index: 0 });
+
+  setup(() => {
+    workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), "tunnelfy-step-"));
+    reached = sinon.stub(walkthroughProgress, "stepReached");
+    confirm = sinon.stub(vscode.window, "showInformationMessage").resolves({ title: "Generate" } as any);
+    warning = sinon.stub(vscode.window, "showWarningMessage").resolves(undefined);
+    sinon.stub(vscode.window, "showTextDocument").resolves(undefined as any);
+    openDocument = sinon.stub(vscode.workspace, "openTextDocument").resolves({} as any);
+    getTunnelToken = sinon.stub().resolves(FAKE_TOKEN);
+    generator = new ServiceGenerator({} as TunnelManager, { getTunnelToken } as unknown as CloudflareApiService);
+    folder = sinon.stub(generator as any, "getWorkspaceFolder").returns(workspaceAt(workspaceRoot));
+  });
+
+  teardown(() => {
+    sinon.restore();
+    fs.rmSync(workspaceRoot, { recursive: true, force: true });
+  });
+
+  const generate = (name = "web") => generator.generateServiceFile("tunnel-id", name, 8080, "docker");
+
+  for (const serviceType of ["docker", "system"] as const) {
+    test(`written ${serviceType} service files report the fifth step, once`, async () => {
+      await generator.generateServiceFile("tunnel-id", "web", 8080, serviceType);
+
+      assert.deepStrictEqual(reached.args, [["serviceFiles"]]);
+    });
+  }
+
+  test("the step is reported before the .gitignore question is answered", async () => {
+    cp.execFileSync("git", ["init", "-q"], { cwd: workspaceRoot });
+    let answer = (): void => undefined;
+    const asked = new Promise<void>((resolveAsked) => {
+      warning.callsFake(() => {
+        resolveAsked();
+        return new Promise<undefined>((resolve) => (answer = () => resolve(undefined)));
+      });
+    });
+
+    const generating = generate();
+    await asked;
+    const reportedWhileAsking = [...reached.args];
+    answer();
+    await generating;
+
+    assert.deepStrictEqual(reportedWhileAsking, [["serviceFiles"]]);
+    assert.deepStrictEqual(reached.args, [["serviceFiles"]]);
+  });
+
+  test("written files are reported although the editor cannot open them", async () => {
+    openDocument.rejects(new Error("made-up failure"));
+
+    await assert.rejects(generate(), /made-up failure/);
+
+    assert.deepStrictEqual(reached.args, [["serviceFiles"]]);
+  });
+
+  const notWritten: Array<[string, () => void, RegExp]> = [
+    ["the confirmation is closed", () => confirm.resolves(undefined), /User cancelled service file generation/],
+    [
+      "overwriting is refused",
+      () => fs.writeFileSync(path.join(workspaceRoot, "docker-compose.web.yml"), "mine\n"),
+      /User cancelled overwriting/,
+    ],
+    ["the token cannot be read", () => getTunnelToken.rejects(new Error("made-up failure")), /made-up failure/],
+    [
+      "the files cannot be written",
+      // A folder where the file should go; it counts as an existing file, so overwriting is agreed to
+      () => {
+        fs.mkdirSync(path.join(workspaceRoot, "cloudflare.web.env"));
+        warning.resolves({ title: "Overwrite" });
+      },
+      /Failed to write service files/,
+    ],
+    [
+      "the workspace folder is gone",
+      () => folder.returns(workspaceAt(path.join(workspaceRoot, "gone"))),
+      /Invalid workspace folder/,
+    ],
+  ];
+  for (const [what, arrange, failure] of notWritten) {
+    test(`when ${what}, nothing is reported`, async () => {
+      arrange();
+
+      await assert.rejects(generate(), failure);
+
+      assert.deepStrictEqual(reached.args, []);
+    });
+  }
+
+  test("with no folder open the files are unsaved editors and nothing is reported", async () => {
+    folder.returns(undefined);
+
+    const result = await generate();
+
+    assert.strictEqual(result.type, "untitled");
+    assert.deepStrictEqual(reached.args, []);
   });
 });

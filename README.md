@@ -78,6 +78,8 @@ Tunnelfy is an independent open-source project. It is not made by, affiliated wi
 
 ## Getting Started
 
+Tunnelfy has a walkthrough, **Get started with Tunnelfy**, that goes from a quick tunnel, which needs no Cloudflare account, to a profile, a permanent tunnel and service files. Open it with the **Get started** link in the Profiles or Quick Tunnels view while that view is empty, or run **Welcome: Open Walkthrough** from the Command Palette and choose it.
+
 ### 1. Install the Extension
 
 1. Open VS Code
@@ -124,6 +126,7 @@ Stop your tunnels, then delete the `cloudflared` folder inside that storage fold
    5. Selecting the following permissions:
    - Account: Account Settings: Read
    - Account: Cloudflare Tunnel: Edit
+   - Zone: Zone: Read
    - Zone: DNS: Edit
    6. Client IP Address Filtering (OPTIONAL but recommended):
    - Operator: Is in
@@ -147,11 +150,32 @@ Stop your tunnels, then delete the `cloudflared` folder inside that storage fold
 ![Creating Quick Tunnels](images/readme/quicktunnels/Tunnelfy_Cloudflare_QuickTunnels.gif)
 
 1. Click the + button in the Quick Tunnels section
-2. Configure your local service details:
-   - Port number
-3. Once running, you can:
-   - Copy the Cloudflare-assigned hostname
-   - Stop the tunnel
+2. Give the tunnel a name, or press Enter to leave it without one
+3. Pick the port of your local server from the list, or type a port or an address and press Enter
+4. When the tunnel is connected, its address is copied to your clipboard, replacing what was there, and a message offers **Open** and **Show QR Code**
+5. The tunnel's row has buttons to copy the address, open it in your browser, show it as a QR code, and stop the tunnel. A click on the row also copies the address.
+
+#### Ports that are suggested
+
+Tunnelfy lists the ports that local servers listen on, on the machine where the extension runs (with Remote SSH, WSL or a dev container, that machine). It reads the system's own list, sends nothing and connects to no port. Where the system gives the program's name, it is shown beside the port.
+
+A port is suggested only if `localhost` can reach it and it is 80, or 1024 or higher. Left out are the usual ports of databases, message brokers, file sharing, remote login and screen sharing, container control, debuggers, Windows services and cloudflared, the ports of programs of that kind, of VS Code itself and of Tunnelfy's own tunnels. These lists cannot name every program, so check that the port you pick is the one you want to make public. You can type any port, also one that is not suggested.
+
+#### What you can type
+
+- A port number from 1 to 65535, such as `8080`, for that port on this computer
+- A host and a port, with or without a path, such as `127.0.0.1:8080`, `192.168.1.5:3000` or `[::1]:3000`. Tunnelfy puts `http://` in front.
+- A full address that starts with a scheme, such as `https://localhost:8443`
+
+Anything else is refused and nothing is created, for example `3000abc`, `127.0.0.1` without a port, or text with an `@` and no scheme. The same rule applies when you start a permanent tunnel.
+
+#### The copied address
+
+If the tunnel is not connected after 30 seconds, the message says that the address may not work yet. If your clipboard still holds a tunnel token that you copied with Tunnelfy, the address is not copied over it, and the message says so.
+
+#### QR code
+
+**Show QR Code** opens a panel with the address as a code for your phone's camera, and as text. The code is drawn by the extension itself; the address is not sent to any outside service. When the tunnel stops, the panel removes the code.
 
 ### 6. Docker Support
 
@@ -343,9 +367,11 @@ Several commands are accessible via the Command Palette (Ctrl+Shift+P / Cmd+Shif
 ### Quick Tunnel Management
 
 - `Tunnelfy: Create Quick Tunnel` - Create a new quick tunnel
+- `Tunnelfy: Open Quick Tunnel in Browser` - Open a quick tunnel's address in your browser
+- `Tunnelfy: Show Quick Tunnel QR Code` - Show a quick tunnel's address as a QR code
 - `Tunnelfy: Stop Quick Tunnel` - Stop a quick tunnel
 
-To copy the URL of a quick tunnel, use the copy button on its row in the Quick Tunnels list.
+To copy the URL of a quick tunnel, click its row in the Quick Tunnels list or use the copy button on it.
 
 ### cloudflared
 
@@ -357,7 +383,7 @@ To copy the URL of a quick tunnel, use the copy button on its row in the Quick T
 
 1. **Invalid API Key**
 
-   - Make sure your API key has the correct permissions (Cloudflare Tunnel:Edit)
+   - Make sure your API key has all the permissions listed in [Create a Profile](#3-create-a-profile)
    - Verify the API key is still active in your Cloudflare dashboard
    - Try creating a new API key if issues persist
 

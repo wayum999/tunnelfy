@@ -138,9 +138,14 @@ export class Logger {
     logger.logDir = path.join(context.extensionPath, "logs");
     logger.logFile = path.join(logger.logDir, "extension.log");
 
-    // Ensure log directory exists
-    if (!fs.existsSync(logger.logDir)) {
-      fs.mkdirSync(logger.logDir, { recursive: true });
+    // Ensure log directory exists. Without one there is no log file, and the Output panel goes on
+    try {
+      if (!fs.existsSync(logger.logDir)) {
+        fs.mkdirSync(logger.logDir, { recursive: true });
+      }
+    } catch (error) {
+      console.error("Failed to create the log folder:", error);
+      return logger;
     }
 
     // Initialize file stream
@@ -169,7 +174,18 @@ export class Logger {
       }
 
       // Create or open log file stream in append mode
-      this.fileStream = fs.createWriteStream(this.logFile, { flags: "a" });
+      const stream = fs.createWriteStream(this.logFile, { flags: "a" });
+      // The file is opened later, so a failure comes here and not to the catch below. The Output
+      // panel goes on without it
+      stream.on("error", (error) => {
+        if (this.fileStream === stream) {
+          this.fileStream = null;
+        }
+        console.error("Failed to write the log file:", error);
+      });
+      // A second initialize() replaces the file, and must not leave the first one open
+      this.fileStream?.end();
+      this.fileStream = stream;
     } catch (error) {
       console.error("Failed to initialize log file stream:", error);
     }

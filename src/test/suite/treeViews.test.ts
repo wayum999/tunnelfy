@@ -5,6 +5,7 @@ import {
   TunnelTreeDataProvider,
   TunnelTreeItem,
   TunnelGroupItem,
+  TunnelListErrorItem,
 } from "../../views/tunnelTreeView";
 import {
   QuickTunnelTreeDataProvider,
@@ -14,6 +15,7 @@ import { TunnelManager } from "../../services/cloudflared";
 import { CloudflareApiService } from "../../services/cloudflareApi";
 import { ProfileManager } from "../../services/profileManager";
 import { Logger, LogComponent } from "../../utils/logger";
+import * as walkthroughProgress from "../../services/walkthroughProgress";
 
 // Helper function to wait between operations
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -187,6 +189,7 @@ suite("TreeView Components Test Suite", () => {
         url: `http://localhost:${port}`,
         tunnelUrl: `https://test-${port}.trycloudflare.com`,
         name,
+        connected: Promise.resolve("connected" as const),
       };
       quickTunnels.push(quickTunnel);
 
@@ -468,5 +471,71 @@ suite("TreeView Components Test Suite", () => {
     // Cleanup any remaining tunnels
     quickTunnels.length = 0;
     await tunnelManager.stopAllOwned();
+  });
+});
+
+// stepReached is a stand-in: what is reported is recorded, and no context key is set
+suite("The Get Started step of the tunnel list", () => {
+  let sandbox: sinon.SinonSandbox;
+  let reached: sinon.SinonStub;
+  let listTunnels: sinon.SinonStub;
+  let getActiveProfile: sinon.SinonStub;
+  let provider: TunnelTreeDataProvider;
+
+  setup(() => {
+    sandbox = sinon.createSandbox();
+    sandbox.stub(vscode.window, "createTreeView").returns({ dispose: () => undefined } as never);
+    reached = sandbox.stub(walkthroughProgress, "stepReached");
+    listTunnels = sandbox.stub().resolves([{ id: "tunnel-id", name: "web", connections: [] }]);
+    getActiveProfile = sandbox.stub().resolves("profile");
+    provider = new TunnelTreeDataProvider(
+      { listTunnels, onTunnelEvent: () => ({ dispose: () => undefined }) } as unknown as TunnelManager,
+      { getActiveProfile } as unknown as ProfileManager,
+    );
+  });
+
+  teardown(() => {
+    provider.dispose();
+    sandbox.restore();
+  });
+
+  /** What VS Code does to draw the view: the groups, then the items of both */
+  async function render() {
+    const groups = await provider.getChildren();
+    return (await Promise.all(groups.map((group) => provider.getChildren(group)))).flat();
+  }
+
+  test("a loaded list with a tunnel in it reports the fourth step, once", async () => {
+    await render();
+
+    assert.strictEqual(listTunnels.callCount, 1);
+    assert.deepStrictEqual(reached.args, [["tunnel"]]);
+  });
+
+  test("an empty list reports nothing", async () => {
+    listTunnels.resolves([]);
+
+    await render();
+
+    assert.strictEqual(listTunnels.callCount, 1);
+    assert.deepStrictEqual(reached.args, []);
+  });
+
+  test("a list that cannot be loaded reports nothing", async () => {
+    listTunnels.rejects(new Error("made-up failure"));
+
+    const items = await render();
+
+    assert.ok(items.length > 0 && items.every((item) => item instanceof TunnelListErrorItem));
+    assert.deepStrictEqual(reached.args, []);
+  });
+
+  test("a view with no profile reports nothing", async () => {
+    getActiveProfile.resolves(null);
+
+    await render();
+
+    assert.strictEqual(listTunnels.callCount, 0);
+    assert.deepStrictEqual(reached.args, []);
   });
 });

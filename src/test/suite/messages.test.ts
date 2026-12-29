@@ -137,13 +137,13 @@ suite('Messages Test Suite', () => {
         // With name and url
         assert.strictEqual(
             Messages.QUICK_TUNNEL_RUNNING(url, tunnelName),
-            `Quick tunnel "${tunnelName}" is running at ${url}`
+            `Quick tunnel "${tunnelName}" is running at ${url}.`
         );
         
         // With just url
         assert.strictEqual(
             Messages.QUICK_TUNNEL_RUNNING(url),
-            `Quick tunnel is running at ${url}`
+            `Quick tunnel is running at ${url}.`
         );
     });
 

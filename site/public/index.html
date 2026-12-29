@@ -157,6 +157,7 @@ ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate --url http://localho
           <ul>
             <li><code>Account: Account Settings: Read</code></li>
             <li><code>Account: Cloudflare Tunnel: Edit</code></li>
+            <li><code>Zone: Zone: Read</code></li>
             <li><code>Zone: DNS: Edit</code></li>
           </ul>
           <p>Limiting the token to your own IP address with Client IP Address Filtering is optional but recommended. Then add a profile in the Profiles view: enter a name and the token (the extension calls it an API key) and pick the account.</p>
@@ -194,7 +195,7 @@ ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate --url http://localho
       <p>No. Tunnels started from a VS Code window stop when that window closes or reloads. To keep one running, generate a Docker Compose or systemd file and run it from there.</p>
 
       <h3>Which permissions does the Cloudflare API token need?</h3>
-      <p>Account: Account Settings: Read. Account: Cloudflare Tunnel: Edit. Zone: DNS: Edit. Limiting the token to your own IP address is optional but recommended.</p>
+      <p>Account: Account Settings: Read. Account: Cloudflare Tunnel: Edit. Zone: Zone: Read. Zone: DNS: Edit. Limiting the token to your own IP address is optional but recommended.</p>
 
       <h3>Do I have to install cloudflared?</h3>
       <p>Yes. Tunnelfy runs Cloudflare's <code>cloudflared</code> program for you, so it must be installed on Linux, macOS or Windows first. The README has <a href="https://github.com/wayum999/tunnelfy#installing-cloudflare-tunnel-cli-cloudflared">install instructions</a>.</p>

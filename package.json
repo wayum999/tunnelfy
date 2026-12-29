@@ -125,7 +125,7 @@
           {
             "id": "profile",
             "title": "Add your Cloudflare API token",
-            "description": "From here on you need a Cloudflare account and an API token.\nOn Cloudflare's API Tokens page choose **Create Token**, with these permissions: **Account: Account Settings: Read**, **Account: Cloudflare Tunnel: Edit** and **Zone: DNS: Edit**.\nThen create a profile. Where Tunnelfy asks for an API key, paste the token.\n[Open the API Tokens page](https://dash.cloudflare.com/?to=/:account/settings/profile/api-tokens)\n[Create Profile](command:tunnelfy.createProfile)",
+            "description": "From here on you need a Cloudflare account and an API token.\nOn Cloudflare's API Tokens page choose **Create Token**, with these permissions: **Account: Account Settings: Read**, **Account: Cloudflare Tunnel: Edit**, **Zone: Zone: Read** and **Zone: DNS: Edit**.\nThen create a profile. Where Tunnelfy asks for an API key, paste the token.\n[Open the API Tokens page](https://dash.cloudflare.com/?to=/:account/settings/profile/api-tokens)\n[Create Profile](command:tunnelfy.createProfile)",
             "media": {
               "svg": "images/walkthrough/computer-to-public-address.svg",
               "altText": "A computer reaches a browser on the internet through Cloudflare."

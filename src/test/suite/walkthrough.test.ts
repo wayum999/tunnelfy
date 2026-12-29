@@ -62,7 +62,7 @@ const STEPS = [
     title: "Add your Cloudflare API token",
     lines: [
       "From here on you need a Cloudflare account and an API token.",
-      "On Cloudflare's API Tokens page choose **Create Token**, with these permissions: **Account: Account Settings: Read**, **Account: Cloudflare Tunnel: Edit** and **Zone: DNS: Edit**.",
+      "On Cloudflare's API Tokens page choose **Create Token**, with these permissions: **Account: Account Settings: Read**, **Account: Cloudflare Tunnel: Edit**, **Zone: Zone: Read** and **Zone: DNS: Edit**.",
       "Then create a profile. Where Tunnelfy asks for an API key, paste the token.",
       "[Open the API Tokens page](https://dash.cloudflare.com/?to=/:account/settings/profile/api-tokens)",
       "[Create Profile](command:tunnelfy.createProfile)",

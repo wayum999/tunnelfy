@@ -126,6 +126,7 @@ Stop your tunnels, then delete the `cloudflared` folder inside that storage fold
    5. Selecting the following permissions:
    - Account: Account Settings: Read
    - Account: Cloudflare Tunnel: Edit
+   - Zone: Zone: Read
    - Zone: DNS: Edit
    6. Client IP Address Filtering (OPTIONAL but recommended):
    - Operator: Is in
@@ -382,7 +383,7 @@ To copy the URL of a quick tunnel, click its row in the Quick Tunnels list or us
 
 1. **Invalid API Key**
 
-   - Make sure your API key has the correct permissions (Cloudflare Tunnel:Edit)
+   - Make sure your API key has all the permissions listed in [Create a Profile](#3-create-a-profile)
    - Verify the API key is still active in your Cloudflare dashboard
    - Try creating a new API key if issues persist
 

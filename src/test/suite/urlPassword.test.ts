@@ -12,7 +12,7 @@ import { TunnelProcessRegistry } from "../../services/cloudflared/TunnelProcessR
 import * as cloudflaredUtils from "../../utils/cloudflaredUtils";
 import { Logger, LogComponent } from "../../utils/logger";
 import { Messages } from "../../utils/messages";
-import { rememberUrlPassword } from "../../utils/secrets";
+import { hasAtWithoutScheme, rememberUrlPassword } from "../../utils/secrets";
 import { TunnelTreeItem } from "../../views/tunnelTreeView";
 import { createFakeKill, createFakeSpawn, createRecordingLogger, FakeChild, FakeSpawn, wait } from "./fakeProcess";
 import { TestMemento } from "./testUtils";
@@ -421,6 +421,35 @@ suite("A target address's password on screen and in extension.log (TUNNEL-114)",
     }
   });
 
+  test("the start tunnel command logs no password, whatever fails after the address is typed", async () => {
+    const address = "http://user:made up fifteen@localhost:8080";
+    const commands: Record<string, (...args: unknown[]) => Promise<unknown>> = {};
+    sandbox.stub(vscode.commands, "registerCommand").callsFake(((id: string, handler: () => Promise<unknown>) => {
+      commands[id] = handler;
+      return { dispose: () => undefined };
+    }) as never);
+    sandbox.stub(cloudflaredUtils, "checkAndPromptCloudflared").resolves(true);
+    sandbox.stub(vscode.window, "showInputBox").resolves(` ${address} `);
+    // The step after the address is typed, failing with an error that quotes it
+    const api = {
+      listTunnels: async () => [{ connections: [] }],
+      listZones: async () => {
+        throw new Error(`no answer for ${address}`);
+      },
+    } as any;
+    registerTunnelCommands(
+      { subscriptions: [] } as unknown as vscode.ExtensionContext,
+      {} as any, api, {} as any, {} as any, {} as any, {} as any, logger,
+    );
+
+    await commands["tunnelfy.startTunnel"](new TunnelTreeItem("web", TUNNEL_ID, "stopped", "local", false));
+
+    for (const output of await written()) {
+      assert.ok(output.includes("no answer for http://[redacted]@localhost:8080"), output);
+      assert.ok(!output.includes("fifteen"), output);
+    }
+  });
+
   test("a password that looks like a token in part is removed whole", async () => {
     const address = "http://user:made up fourteen eyJmadeUpValue@localhost:8080";
     rememberUrlPassword(address);
@@ -461,6 +490,8 @@ const REFUSED_WITH_AN_AT = [
   "admin:made-up@localhost",
   "admin:made-up@localhost:8080",
   "admin:made//up@localhost",
+  // One slash is not the two that a password needs before it
+  "admin:/made-up@localhost",
   // The scheme and "//" have to be at the start
   "admin:made-up@localhost/?next=http://example.com",
   // No password in it, and refused all the same: an "@" after a "/" would let the one above through
@@ -536,6 +567,8 @@ suite("Addresses the two address boxes refuse (TUNNEL-114)", () => {
 
       for (const address of REFUSED_WITH_AN_AT) {
         assert.strictEqual(check(address), Messages.ADDRESS_INPUT_VALIDATION_ERROR, `"${address}"`);
+        // The box refuses most of these for their form too, so the rule about passwords is also asked
+        assert.ok(hasAtWithoutScheme(address), `"${address}"`);
       }
     });
 

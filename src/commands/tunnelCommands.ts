@@ -14,7 +14,8 @@ import { checkAndPromptCloudflared } from "../utils/cloudflaredUtils";
 import { ServiceGenerator, ServiceType } from "../services/serviceGenerator";
 import { tunnelNameError } from "../services/serviceFiles";
 import { UserCancelledError } from "../utils/errors";
-import { hasAtWithoutScheme } from "../utils/secrets";
+import { rememberUrlPassword } from "../utils/secrets";
+import { readLocalAddress } from "../services/localAddress";
 
 // Type for DNS record QuickPick items
 type DnsRecordQuickPickItem = {
@@ -342,45 +343,18 @@ export function registerTunnelCommands(
             prompt: Messages.ADDRESS_INPUT_PROMPT,
             placeHolder: "http://localhost:8080",
             ignoreFocusOut: true,
-            validateInput: (value) => {
-              if (hasAtWithoutScheme(value)) {
-                return Messages.ADDRESS_INPUT_VALIDATION_ERROR;
-              }
-              // First try to parse as URL
-              try {
-                new URL(value);
-                return null; // Valid URL
-              } catch (error) {
-                // If not a valid URL, check if it's a valid port number
-                const port = parseInt(value, 10);
-                if (isNaN(port) || port < 1 || port > 65535) {
-                  return Messages.ADDRESS_INPUT_VALIDATION_ERROR;
-                }
-                return null; // Valid port number
-              }
-            },
+            validateInput: (value) =>
+              readLocalAddress(value) === undefined ? Messages.ADDRESS_INPUT_VALIDATION_ERROR : null,
           });
 
-          if (!addressInput) {
+          // Read before anything is created: a refused value leaves no DNS record behind
+          const target = addressInput === undefined ? undefined : readLocalAddress(addressInput);
+          if (target === undefined) {
             return;
           }
-
-          // Parse address input
-          let portNumber: number;
-          let targetUrl: string;
-          
-          try {
-            // Try to parse as URL
-            new URL(addressInput);
-            targetUrl = addressInput;
-            // Extract port from URL if present, or use default port
-            const url = new URL(addressInput);
-            portNumber = url.port ? parseInt(url.port, 10) : (url.protocol === 'https:' ? 443 : 80);
-          } catch (error) {
-            // Not a valid URL, treat as port
-            portNumber = parseInt(addressInput, 10);
-            targetUrl = `http://localhost:${portNumber}`;
-          }
+          const targetUrl = typeof target === "number" ? `http://localhost:${target}` : target;
+          // Before anything can log the address, and in the form cloudflared will print it
+          rememberUrlPassword(targetUrl);
 
           // Get zones (domains) from Cloudflare
           const zones = await apiService.listZones();

@@ -752,4 +752,181 @@ suite("Tunnel commands", () => {
       }
     }
   });
+
+  // Through both commands: what reaches cloudflared, and that nothing is made for a refused value
+  suite("a typed port or address (TUNNEL-115)", () => {
+    let sandbox: sinon.SinonSandbox;
+    let window: FakeWindow;
+    let spawn: FakeSpawn;
+    let registry: TunnelProcessRegistry;
+    let manager: TunnelManager;
+    let quickTunnels: QuickTunnelTreeDataProvider;
+    let commands: Record<string, (...args: unknown[]) => Promise<unknown>>;
+    let folder: string;
+    let typed: string;
+    let check: ((value: string) => unknown) | undefined;
+    /** What the named start asked Cloudflare for */
+    let asked: string[];
+
+    setup(() => {
+      sandbox = sinon.createSandbox();
+      window = fakeWindow(sandbox);
+      stubCheckCloudflaredSetting(sandbox, false);
+      folder = fs.mkdtempSync(path.join(os.tmpdir(), "tunnelfy-typed-"));
+      spawn = createFakeSpawn();
+      asked = [];
+      check = undefined;
+      const { logger } = createRecordingLogger();
+      registry = new TunnelProcessRegistry({
+        memento: new TestMemento(),
+        logger,
+        spawn: spawn.spawn,
+        kill: createFakeKill(() => spawn.children).kill,
+        probe: async () => ({ state: "dead" }),
+      });
+      commands = {};
+      sandbox.stub(vscode.commands, "registerCommand").callsFake(((id: string, handler: () => Promise<unknown>) => {
+        commands[id] = handler;
+        return { dispose: () => undefined };
+      }) as never);
+      sandbox.stub(vscode.window, "createTreeView").returns({ dispose: () => undefined } as never);
+      // The box hands back the text whatever its check says, so the command's own reading is tested
+      sandbox.stub(vscode.window, "showInputBox").callsFake(async (options) => {
+        if (options?.prompt === Messages.ADDRESS_INPUT_PROMPT) {
+          check = options.validateInput;
+          return typed;
+        }
+        return options?.placeHolder === "myapp" ? "app" : "";
+      });
+      sandbox.stub(vscode.window, "showQuickPick").callsFake((async (items: any[]) => items[0]) as never);
+
+      const context = {
+        subscriptions: [],
+        globalStoragePath: folder,
+        globalState: new TestMemento(),
+      } as unknown as vscode.ExtensionContext;
+      const record = <T>(what: string, answer: T) => async () => {
+        asked.push(what);
+        return answer;
+      };
+      const apiService = {
+        listTunnels: async () => [{ id: "tunnel-id", name: "web", connections: [] }],
+        listZones: record("zones", [{ id: "zone-id", name: "example.com" }]),
+        listDnsRecords: record("records", []),
+        createCnameRecord: record("new DNS record", undefined),
+        getTunnelInfo: record("tunnel", { id: "tunnel-id", name: "web", account_tag: "account" }),
+        getTunnelToken: record("token", "made-up-token"),
+      } as any;
+      const profileManager = {
+        getActiveProfile: async () => "profile",
+        getProfileAccountId: async () => "account",
+      } as any;
+      // A stand-in path: spawn is faked, so nothing is run
+      manager = new TunnelManager(context, logger, apiService, profileManager, registry, {
+        locate: async () => "cloudflared",
+      });
+      sandbox.stub((manager as any).tunnelLogger, "appendOutput");
+      quickTunnels = new QuickTunnelTreeDataProvider(manager);
+      registerTunnelCommands(
+        context,
+        manager,
+        apiService,
+        {} as any,
+        profileManager,
+        { refresh: async () => {} } as any,
+        {} as any,
+        logger,
+      );
+      registerQuickTunnelCommands(context, quickTunnels);
+    });
+
+    teardown(async () => {
+      await manager.stopAllOwned(500);
+      sandbox.restore();
+      quickTunnels.dispose();
+      registry.dispose();
+      manager.dispose();
+      fs.rmSync(folder, { recursive: true, force: true });
+    });
+
+    /** The services in the configuration files written for named tunnels */
+    function savedServices(): string[] {
+      const files = fs.readdirSync(folder, { recursive: true }) as string[];
+      return files
+        .filter((file) => file.endsWith(".json"))
+        .map((file) => JSON.parse(fs.readFileSync(path.join(folder, file), "utf8")).ingress[0].service);
+    }
+
+    /** Text typed, the address cloudflared is given for it, and the port of the quick tunnel */
+    const accepted: ReadonlyArray<readonly [string, string, number]> = [
+      ["8080", "http://localhost:8080", 8080],
+      [" 3000 ", "http://localhost:3000", 3000],
+      ["127.0.0.1:8080", "http://127.0.0.1:8080", 8080],
+      ["192.168.1.5:3000", "http://192.168.1.5:3000", 3000],
+      ["localhost:8080", "http://localhost:8080", 8080],
+      ["localhost:80", "http://localhost:80", 80],
+      ["[::1]:3000", "http://[::1]:3000", 3000],
+      [" http://localhost:8080/app ", "http://localhost:8080/app", 8080],
+    ];
+
+    for (const [text, address, port] of accepted) {
+      test(`a quick tunnel for "${text}" serves ${address}`, async () => {
+        typed = text;
+
+        const pending = commands["tunnelfy.createQuickTunnel"]();
+        for (let i = 0; i < 500 && spawn.children.length === 0; i++) {
+          await wait(10);
+        }
+        await wait(5);
+        assert.ok(spawn.children[0], "cloudflared was not started");
+        spawn.children[0].write("INF |  https://alpha-bravo.trycloudflare.com  |\n", "stderr");
+        await pending;
+
+        assert.strictEqual(check!(text), null);
+        assert.deepStrictEqual(spawn.children[0].args, ["tunnel", "--no-autoupdate", "--url", address]);
+        const listed = await manager.getQuickTunnels();
+        assert.deepStrictEqual(listed.map((tunnel) => [tunnel.url, tunnel.port]), [[address, port]]);
+      });
+
+      test(`a permanent tunnel started for "${text}" serves ${address}`, async () => {
+        typed = text;
+
+        await commands["tunnelfy.startTunnel"]();
+
+        assert.strictEqual(check!(text), null);
+        assert.strictEqual(spawn.children.length, 1);
+        assert.deepStrictEqual(spawn.children[0].args, ["tunnel", "--no-autoupdate", "--url", address, "run"]);
+        assert.deepStrictEqual(savedServices(), [address]);
+        assert.ok(window.texts.some((shown) => shown.includes(address)), JSON.stringify(window.texts));
+      });
+    }
+
+    const refused = [
+      "22/tcp",
+      "3000abc",
+      "8080/admin",
+      "127.0.0.1",
+      "8080:80",
+      "0",
+      "65536",
+      "",
+      "localhost:5173/@vite/client",
+    ];
+
+    for (const command of ["tunnelfy.createQuickTunnel", "tunnelfy.startTunnel"]) {
+      test(`${command} makes nothing for a refused value`, async () => {
+        for (const text of refused) {
+          typed = text;
+
+          await commands[command]();
+
+          assert.strictEqual(check!(text), Messages.ADDRESS_INPUT_VALIDATION_ERROR, `"${text}"`);
+          assert.deepStrictEqual(asked, [], `"${text}": Cloudflare was asked for something`);
+          assert.deepStrictEqual(savedServices(), [], `"${text}": a configuration was written`);
+          assert.strictEqual(spawn.children.length, 0, `"${text}": cloudflared was started`);
+          assert.deepStrictEqual(window.texts, [], `"${text}"`);
+        }
+      });
+    }
+  });
 });

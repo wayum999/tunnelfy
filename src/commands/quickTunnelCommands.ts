@@ -7,7 +7,8 @@ import { Messages } from "../utils/messages";
 import { Logger, LogComponent } from "../utils/logger";
 import { checkAndPromptCloudflared } from '../utils/cloudflaredUtils';
 import { CloudflaredNotFoundError, ExplainedStartError, StopResult } from "../services/cloudflared";
-import { hasAtWithoutScheme, rememberUrlPassword } from "../utils/secrets";
+import { rememberUrlPassword } from "../utils/secrets";
+import { readLocalAddress } from "../services/localAddress";
 
 /**
  * Tells the user what a quick-tunnel stop actually did; the "stopped" message
@@ -72,23 +73,8 @@ export function registerQuickTunnelCommands(
           prompt: Messages.ADDRESS_INPUT_PROMPT,
           placeHolder: "http://localhost:8080",
           ignoreFocusOut: true,
-          validateInput: (value) => {
-            if (hasAtWithoutScheme(value)) {
-              return Messages.ADDRESS_INPUT_VALIDATION_ERROR;
-            }
-            // First try to parse as URL
-            try {
-              new URL(value);
-              return null; // Valid URL
-            } catch (error) {
-              // If not a valid URL, check if it's a valid port number
-              const port = parseInt(value, 10);
-              if (isNaN(port) || port < 1 || port > 65535) {
-                return Messages.ADDRESS_INPUT_VALIDATION_ERROR;
-              }
-              return null; // Valid port number
-            }
-          },
+          validateInput: (value) =>
+            readLocalAddress(value) === undefined ? Messages.ADDRESS_INPUT_VALIDATION_ERROR : null,
         });
 
         // If user cancelled the port input, exit immediately
@@ -96,20 +82,18 @@ export function registerQuickTunnelCommands(
           return;
         }
 
-        // Only this parsing decides whether the input is a URL; a failed start is handled below
-        let target: number | string = portInput;
-        try {
-          new URL(portInput);
-        } catch {
-          target = parseInt(portInput, 10);
-          if (isNaN(target) || target < 1 || target > 65535) {
-            return;
-          }
+        // A port number or an address with a scheme; a failed start is handled below
+        const target = readLocalAddress(portInput);
+        if (target === undefined) {
+          return;
         }
 
         // Only pass the name if it's not empty
         const tunnelName = name.trim() || undefined;
-        rememberUrlPassword(portInput);
+        // Before anything can log the address, and in the form cloudflared will print it
+        if (typeof target === "string") {
+          rememberUrlPassword(target);
+        }
         logger.info(
           LogComponent.COMMAND,
           `Creating quick tunnel${tunnelName ? ` "${tunnelName}"` : ""} ${

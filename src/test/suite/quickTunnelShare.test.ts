@@ -272,6 +272,33 @@ suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
 
     teardown(() => tokens.clear());
 
+    // First: the one below whose clearing is called off leaves its note for the rest of the run
+    test("a token on its way to the clipboard is not overwritten", async () => {
+      // One request after the other, each taking its time, as the editor answers them
+      const { readText, writeText } = desktop.asFake;
+      let last: Promise<unknown> = Promise.resolve();
+      const inTurn = <T>(request: () => Promise<T>): Promise<T> => {
+        const answer = last.then(tick).then(request);
+        last = answer;
+        return answer;
+      };
+      let begin!: () => void;
+      const begun = new Promise<void>((resolve) => (begin = resolve));
+      desktop.asFake.readText = () => inTurn(readText);
+      desktop.asFake.writeText = (value) => {
+        begin();
+        return inTurn(() => writeText(value));
+      };
+      const copying = tokens.copy("made-up-token-on-its-way");
+      await begun;
+
+      await announceQuickTunnel(tunnels("running"), NO_PANELS, started("connected"));
+
+      await copying;
+      assert.strictEqual(desktop.clipboard.text, "made-up-token-on-its-way");
+      assert.deepStrictEqual(desktop.said(), [`${RUNNING} ${TOKEN_KEPT}`]);
+    });
+
     test("a token on the clipboard is not overwritten", async () => {
       await tokens.copy("made-up-token-kept");
 
@@ -352,6 +379,15 @@ suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
       desktop.asFake.readText = read;
       assert.strictEqual(desktop.clipboard.text, "made-up-token-unread");
       assert.deepStrictEqual(desktop.said(), [`${RUNNING} ${COPY_FAILED}`]);
+    });
+
+    test("a copied token stays for 30 seconds and is then cleared", async () => {
+      await tokens.copy("made-up-token-timed");
+
+      await tokens.tick(29_999);
+      assert.strictEqual(desktop.clipboard.text, "made-up-token-timed");
+      await tokens.tick(1);
+      assert.strictEqual(desktop.clipboard.text, "");
     });
 
     test("an address copied after a token stays when the token's time is up", async () => {
@@ -714,9 +750,49 @@ suite("Open a quick tunnel in the browser (TUNNEL-101)", () => {
     assert.deepStrictEqual(stopped, [SECOND.tunnelId]);
   });
 
-  test("a click on a row still copies the address", () => {
+  test("a click on a row still copies the address", async () => {
     assert.strictEqual(row(LISTED).command?.command, "tunnelfy.copyQuickTunnelUrl");
+
+    await commands["tunnelfy.copyQuickTunnelUrl"](row(SECOND));
+
+    assert.deepStrictEqual(desktop.clipboard.written, [URL_B]);
+    assert.deepStrictEqual(desktop.said(), [Messages.TUNNEL_URL_COPIED]);
   });
+
+  test("a click on a row that cannot copy says so", async () => {
+    desktop.asFake.writeText = async () => {
+      throw new Error("made-up refusal");
+    };
+
+    await commands["tunnelfy.copyQuickTunnelUrl"](row(LISTED));
+
+    assert.deepStrictEqual(desktop.said(), []);
+    assert.strictEqual(desktop.errors.length, 1);
+  });
+
+  // The ready message sends the user here for the copy it held back, so this one is asked for
+  test("a click on a row replaces a copied token, and the address then stays", async () => {
+    const clock = sandbox.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    sandbox.stub(Messages, "showWarning").resolves("Continue");
+    await copyTokenToClipboard("made-up-token-replaced-by-row", { recordEvent: async () => undefined } as never);
+
+    await commands["tunnelfy.copyQuickTunnelUrl"](row(LISTED));
+
+    assert.strictEqual(desktop.clipboard.text, URL_A);
+    await clock.tickAsync(CLIPBOARD_TIMEOUT_MS);
+    assert.strictEqual(desktop.clipboard.text, URL_A);
+  });
+
+  for (const command of ["tunnelfy.openQuickTunnel", "tunnelfy.showQuickTunnelQr"]) {
+    test(`${command} says so when it fails`, async () => {
+      sandbox.stub(manager, "getQuickTunnels").rejects(new Error("made-up failure"));
+
+      await commands[command](row(LISTED));
+
+      assert.strictEqual(desktop.errors.length, 1);
+      assert.ok(desktop.errors[0].includes("made-up failure"), desktop.errors[0]);
+    });
+  }
 
   suite("in package.json", () => {
     let contributes: any;

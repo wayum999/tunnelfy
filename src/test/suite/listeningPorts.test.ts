@@ -434,6 +434,21 @@ suite("Listening ports: the search", () => {
     assert.deepStrictEqual(await found, [{ port: 3004, program: "node" }]);
   });
 
+  test("Linux: without being told, it knows this process and its parent", async () => {
+    const proc = fakeProc(
+      { tcp: table(...[3000, 3001, 3002].map((port, i) => ({ address: LOOPBACK4, port, inode: i + 1 }))) },
+      [
+        { pid: process.pid, exe: "/usr/bin/thing", sockets: [1] },
+        { pid: process.ppid, exe: "/usr/bin/thing", sockets: [2] },
+        { pid: 4_000_000_000, exe: "/usr/bin/node", sockets: [3] },
+      ],
+    );
+
+    const { found } = search({ platform: "linux", ...proc, ownPid: undefined, parentPid: undefined });
+
+    assert.deepStrictEqual(await found, [{ port: 3002, program: "node" }]);
+  });
+
   test("Linux: a socket held by two processes is left out when either rules it out", async () => {
     const proc = fakeProc({ tcp: table({ address: LOOPBACK4, port: 3000, inode: 1 }) }, [
       { pid: 200, exe: "/usr/bin/node", sockets: [1] },
@@ -499,7 +514,8 @@ suite("Listening ports: the search", () => {
     for (const { options } of commands.ran) {
       assert.strictEqual(options.windowsHide, true);
       assert.strictEqual(options.timeout, 3000);
-      assert.ok(options.maxBuffer > 0 && !options.shell);
+      // Room for the lists of a busy machine
+      assert.ok(options.maxBuffer >= 1024 * 1024 && !options.shell);
     }
     assert.deepStrictEqual(logged, []);
   });
@@ -553,8 +569,12 @@ suite("Listening ports: the search", () => {
     }
   });
 
-  test("macOS: what lsof printed is not used when it could not run or ran out of time", async () => {
-    for (const error of [{ code: "ENOENT" }, { code: null, killed: true, signal: "SIGTERM" }]) {
+  test("macOS: what lsof printed is not used when it could not run, ran out of time or printed too much", async () => {
+    for (const error of [
+      { code: "ENOENT" },
+      { code: null, killed: true, signal: "SIGTERM" },
+      { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" },
+    ]) {
       const commands = fakeCommands({ lsof: { stdout: LSOF, error } });
 
       const { found, logged } = search({ platform: "darwin", execFile: commands.execFile });

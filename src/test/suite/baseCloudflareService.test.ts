@@ -90,8 +90,10 @@ suite("BaseCloudflareService Test Suite", () => {
   const validAccountId = "a".repeat(32);
   const validApiKey = "test-api-key";
   const testProfileName = "test-profile";
+  let realFetch: typeof fetch;
 
   setup(async () => {
+    realFetch = global.fetch;
     context = new TestExtensionContext();
     profileManager = new ProfileManager(context);
     service = new TestBaseCloudflareService(context, profileManager);
@@ -106,6 +108,8 @@ suite("BaseCloudflareService Test Suite", () => {
   });
 
   teardown(async () => {
+    // A fake left in place answers the next file's requests, and takes the offline guard's place
+    global.fetch = realFetch;
     try {
       // Clean up test profile if it exists
       const profiles = profileManager.listProfiles();

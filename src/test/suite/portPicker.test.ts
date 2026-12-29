@@ -196,6 +196,7 @@ suite("Creating a quick tunnel from the box (TUNNEL-101)", () => {
   let search: sinon.SinonStub;
   let added: unknown[][];
   let create: () => Promise<unknown>;
+  let askName: sinon.SinonStub;
 
   setup(() => {
     sandbox = sinon.createSandbox();
@@ -209,7 +210,7 @@ suite("Creating a quick tunnel from the box (TUNNEL-101)", () => {
       }
       return { dispose: () => undefined };
     }) as never);
-    sandbox.stub(vscode.window, "showInputBox").resolves(" web ");
+    askName = sandbox.stub(vscode.window, "showInputBox").resolves(" web ");
     registerQuickTunnelCommands({ subscriptions: [] } as unknown as vscode.ExtensionContext, {
       addQuickTunnel: async (...args: unknown[]) => {
         added.push(args);
@@ -241,6 +242,14 @@ suite("Creating a quick tunnel from the box (TUNNEL-101)", () => {
     assert.deepStrictEqual(added, [[8080, "web"]]);
     assert.strictEqual(search.callCount, 1);
     assert.deepStrictEqual(search.firstCall.args[0].tunnelPids, [4100, 4200]);
+  });
+
+  test("leaving the box for the name ends the command, with no port searched for or asked", async () => {
+    askName.resolves(undefined);
+
+    await create();
+
+    assert.deepStrictEqual([boxes.length, search.callCount, added], [0, 0, []]);
   });
 
   test("the search's reasons go to the log as warnings, not errors", async () => {

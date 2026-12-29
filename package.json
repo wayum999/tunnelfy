@@ -2,7 +2,7 @@
   "name": "tunnelfy",
   "displayName": "Tunnelfy for Cloudflare Tunnel",
   "description": "Share localhost on a public URL with Cloudflare Tunnel. Manage quick tunnels and persistent tunnels in the VS Code sidebar, and generate Docker Compose or systemd files. Not made by Cloudflare.",
-  "version": "0.2.6",
+  "version": "0.3.0",
   "publisher": "Willbot",
   "icon": "images/icon.png",
   "galleryBanner": {

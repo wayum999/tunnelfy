@@ -750,7 +750,7 @@ cloudflare-vscode/
    ./scripts/publish.sh
    ```
 
-   Before the release, the owner tries the download on their Mac with a package built from `development`; without a recorded result there is no release.
+   Before the release, the owner tries the download on their Mac with a package built from `development`. A release needs either the recorded result or the owner's recorded decision to release without it.
 
 ### Adding New Logging Component
 

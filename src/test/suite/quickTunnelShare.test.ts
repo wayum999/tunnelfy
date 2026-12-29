@@ -236,15 +236,14 @@ suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
       assert.strictEqual(await noted("made-up-token-unwritten"), false);
     });
 
-    test("a token whose copy could not be recorded is protected, then forgotten after 30 seconds", async () => {
+    test("a token whose copy could not be recorded is protected, then cleared after 30 seconds", async () => {
       await assert.rejects(copyToken("made-up-token-unrecorded", refusal), /made-up refusal/);
 
       await clock.tickAsync(CLIPBOARD_TIMEOUT_MS - 1);
       assert.strictEqual(await noted("made-up-token-unrecorded"), true);
       await clock.tickAsync(1);
+      assert.strictEqual(desktop.clipboard.text, "");
       assert.strictEqual(await noted("made-up-token-unrecorded"), false);
-      // Nothing clears it in this case, as before
-      assert.strictEqual(desktop.clipboard.text, "made-up-token-unrecorded");
     });
 
     for (const [what, token, breakClipboard] of [

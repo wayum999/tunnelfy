@@ -232,6 +232,27 @@ export class Logger {
   }
 
   /**
+   * Writes a line to the Output panel. While a window closes, VS Code has already cut the
+   * connection and the panel throws: that must not break the shutdown, or keep the line out of
+   * the log file
+   */
+  private toPanel(line: string): void {
+    try {
+      this.outputChannel.appendLine(line);
+    } catch {
+      // The panel is gone; the log file still gets the line
+    }
+  }
+
+  private showPanel(preserveFocus: boolean): void {
+    try {
+      this.outputChannel.show(preserveFocus);
+    } catch {
+      // The panel is gone, as in toPanel
+    }
+  }
+
+  /**
    * Core logging function that handles all log levels
    * Writes to both VS Code output and log file if level is sufficient
    */
@@ -254,7 +275,7 @@ export class Logger {
     );
 
     // Write to VS Code output channel
-    this.outputChannel.appendLine(formattedMessage);
+    this.toPanel(formattedMessage);
 
     // Write to log file if stream is available
     if (this.fileStream) {
@@ -263,7 +284,7 @@ export class Logger {
 
     // Only show output channel for errors, and respect preserveFocus
     if (level >= LogLevel.ERROR) {
-      this.outputChannel.show(false);
+      this.showPanel(false);
     }
   }
 
@@ -280,7 +301,7 @@ export class Logger {
   ): void {
     if (this.currentLogLevel <= LogLevel.DEBUG) {
       const logMessage = this.formatMessage("DEBUG", component, message);
-      this.outputChannel.appendLine(logMessage);
+      this.toPanel(logMessage);
       this.writeToFile(logMessage);
     }
   }
@@ -298,7 +319,7 @@ export class Logger {
   ): void {
     if (this.currentLogLevel <= LogLevel.INFO) {
       const logMessage = this.formatMessage("INFO", component, message);
-      this.outputChannel.appendLine(logMessage);
+      this.toPanel(logMessage);
       this.writeToFile(logMessage);
     }
   }
@@ -316,7 +337,7 @@ export class Logger {
   ): void {
     if (this.currentLogLevel <= LogLevel.WARN) {
       const logMessage = this.formatMessage("WARN", component, message);
-      this.outputChannel.appendLine(logMessage);
+      this.toPanel(logMessage);
       this.writeToFile(logMessage);
     }
   }
@@ -341,10 +362,10 @@ export class Logger {
         message,
         ...(error ? [error] : []),
       );
-      this.outputChannel.appendLine(logMessage);
+      this.toPanel(logMessage);
       this.writeToFile(logMessage);
       // Show output channel for errors, but respect preserveFocus
-      this.outputChannel.show(!options.preserveFocus);
+      this.showPanel(!options.preserveFocus);
     }
   }
 

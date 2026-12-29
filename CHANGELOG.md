@@ -8,6 +8,7 @@ All notable changes to the "tunnelfy" extension will be documented in this file.
 - FIXED: The password of a local address is no longer saved in the tunnel's config file or in VS Code's storage. What earlier versions saved there is removed when Tunnelfy starts. The tunnel is still given the address as you typed it.
 - FIXED: The address boxes now refuse more addresses whose password cannot be recognised, such as one with `/`, `?`, `#` or `\` in the password. Write these percent-encoded (`%2F`, `%3F`, `%23`, `%5C`). An `@` after the host and port is now accepted only directly after a `/`, as in `/@vite/client`. A password that ends in `/` may still not be recognised, and writing that `/` as `%2F` avoids it.
 - FIXED: A password with a tab or a non-breaking space in it is now also removed where `cloudflared` writes that character as an escape in the tunnel's log.
+- FIXED: A copied tunnel token no longer stays on the clipboard when you close or reload the window within 30 seconds of Copy Token. On macOS and Windows a local window clears it as it closes. On Linux, in remote windows and after a crash, it is cleared if you open Tunnelfy again within 10 minutes of the copy. That check, on every system, also clears a tunnel token copied from elsewhere in that time.
 
 ## [0.4.0] - 2026-12-29
 

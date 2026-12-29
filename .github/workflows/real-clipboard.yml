@@ -1,0 +1,54 @@
+name: Real clipboard
+
+# Tries the clearing of a copied token in a real VS Code window on Windows and macOS: copy, then
+# close, reload or quit, or kill VS Code and start it again, and read the clipboard from outside.
+# A pull request into development or main that changes the clipboard code, this check or this file
+# runs it by itself. A maintainer can also start it by pushing a branch under real-clipboard/.
+# See _DEV/DEVELOPMENT_README.md.
+on:
+  push:
+    branches: ["real-clipboard/**"]
+  pull_request:
+    branches: [development, main]
+    paths:
+      - "src/utils/systemClipboard.ts"
+      - "src/utils/clipboard.ts"
+      - "scripts/real-clipboard/**"
+      - ".github/workflows/real-clipboard.yml"
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request cancels the older run; a run started by a branch is left alone
+concurrency:
+  group: real-clipboard-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  real-clipboard:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # The last line makes a run that ended early, or ran no scenario, a failure
+      - name: Copy a made-up token, close the window and read the clipboard
+        shell: bash
+        run: |
+          set -o pipefail
+          node scripts/real-clipboard/driver.js 2>&1 | tee real-clipboard.log
+          grep -q "real-clipboard: PASSED" real-clipboard.log

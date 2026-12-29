@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import * as path from "path";
 import type { CloudflaredDownloadErrorKind } from "../services/cloudflared/cloudflaredDownload";
 import { mayHoldSecret } from "./secrets";
+import { clearsAtClose } from "./systemClipboard";
 
 /** Dialogs D1 and D2 open with the same line. */
 const CLOUDFLARED_NEEDED = "Tunnelfy needs cloudflared, and it was not found.";
@@ -276,11 +277,17 @@ export class Messages {
     "Please enter a valid URL (e.g., http://localhost:8080) or a valid port number (65535)";
 
   // Token Messages
-  static readonly TOKEN_COPIED =
-    "Token copied to clipboard. It will be cleared in 30 seconds if this window stays open.";
-  static readonly TOKEN_SECURITY_WARNING =
-    "The tunnel token will be copied to your clipboard and cleared after 30 seconds if this window stays open. " +
-    "Make sure to use it before then.";
+  static get TOKEN_COPIED(): string {
+    return clearsAtClose()
+      ? "Token copied to clipboard. It will be cleared in 30 seconds, or when this window closes."
+      : "Token copied to clipboard. It will be cleared in 30 seconds if this window stays open.";
+  }
+  static get TOKEN_SECURITY_WARNING(): string {
+    const cleared = clearsAtClose()
+      ? "cleared after 30 seconds, or when this window closes"
+      : "cleared after 30 seconds if this window stays open";
+    return `The tunnel token will be copied to your clipboard and ${cleared}. Make sure to use it before then.`;
+  }
   static readonly TOKEN_COPY_CANCELLED = "Token copy cancelled by user";
 
   // Error Messages

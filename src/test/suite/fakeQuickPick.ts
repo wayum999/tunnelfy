@@ -34,10 +34,11 @@ export class FakeQuickPick {
   /**
    * VS Code picks an active item of its own, which may not be the first one listed, as it sorts by
    * how well an item matches. Taking the last one shows whether the code under test says which.
+   * A separator is never active.
    */
   set items(items: readonly any[]) {
     this.listed = items;
-    this.activeItems = items.slice(-1);
+    this.activeItems = items.filter((item) => item.kind !== vscode.QuickPickItemKind.Separator).slice(-1);
   }
 
   private on<T>(listeners: Listener<T>[]) {
@@ -56,8 +57,12 @@ export class FakeQuickPick {
     this.onShow?.();
   }
 
+  /** As VS Code does, the box says it is hidden when it is disposed, once */
   dispose(): void {
-    this.disposed = true;
+    if (!this.disposed) {
+      this.disposed = true;
+      this.hide();
+    }
   }
 
   type(value: string): void {
@@ -67,7 +72,19 @@ export class FakeQuickPick {
 
   /** Presses Enter, which takes the active item */
   enter(): void {
-    this.selectedItems = this.activeItems.slice(0, 1);
+    this.enterAt(this.listed.indexOf(this.activeItems[0]));
+  }
+
+  /**
+   * VS Code's window names a picked entry by its position alone, and the position is looked up in
+   * the newest list. With a position taken from an earlier list, this is Enter pressed before the
+   * window had the newest one. With no entry there, the selection stays what it was.
+   */
+  enterAt(position: number): void {
+    const item = this.listed[position];
+    if (item) {
+      this.selectedItems = [item];
+    }
     this.listeners.accept.forEach((listener) => listener());
   }
 

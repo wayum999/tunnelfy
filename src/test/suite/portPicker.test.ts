@@ -12,10 +12,19 @@ import { tick, wait } from "./fakeProcess";
 
 const FOUND = [{ port: 3000, program: "node" }, { port: 5173 }, { port: 8080, program: "python3" }];
 
+/** The entries the box shows: a separator only takes a place */
+const entries = (box: FakeQuickPick) => box.items.filter(({ kind }) => kind !== vscode.QuickPickItemKind.Separator);
+
 /** What the box lists */
-const listed = (box: FakeQuickPick) => box.items.map(({ label, description }) => [label, description]);
+const listed = (box: FakeQuickPick) => entries(box).map(({ label, description }) => [label, description]);
+
+const entry = (box: FakeQuickPick, label: string) => entries(box).find((item) => item.label === label);
+
+/** Where an entry stands, which is all VS Code's window says about a picked one */
+const placeOf = (box: FakeQuickPick, label: string) => box.items.indexOf(entry(box, label));
 
 const FOUND_LISTED = [["3000", "node"], ["5173", undefined], ["8080", "python3"]];
+const PICK_LINE = ["Type a port or address, or pick one below", undefined];
 
 suite("The box for a port or address (TUNNEL-101)", () => {
   let sandbox: sinon.SinonSandbox;
@@ -66,13 +75,13 @@ suite("The box for a port or address (TUNNEL-101)", () => {
     await searchFinds();
 
     assert.ok(!box.busy);
-    assert.deepStrictEqual(listed(box), FOUND_LISTED);
+    assert.deepStrictEqual(listed(box), [PICK_LINE, ...FOUND_LISTED]);
   });
 
   test("a picked port is what typing its number would give", async () => {
     await searchFinds();
 
-    box.activeItems = [box.items[1]];
+    box.activeItems = [entry(box, "5173")];
     box.enter();
     await tick();
 
@@ -134,14 +143,16 @@ suite("The box for a port or address (TUNNEL-101)", () => {
       box.type(typed);
 
       assert.deepStrictEqual(listed(box), FOUND_LISTED, typed);
+      // The first place is taken by nothing that shows, so the ports stand where they always do
+      assert.strictEqual(box.items[0].kind, vscode.QuickPickItemKind.Separator, typed);
     }
-    box.activeItems = [box.items[0]];
+    box.activeItems = [entry(box, "3000")];
     box.enter();
     await tick();
     assert.deepStrictEqual(answers, [3000]);
   });
 
-  test("an empty box has no first item of its own, and Enter on nothing creates nothing", async () => {
+  test("an empty box with no port listed has no line, and Enter creates nothing", async () => {
     box.type("80");
     box.type("  ");
     box.enter();
@@ -149,20 +160,128 @@ suite("The box for a port or address (TUNNEL-101)", () => {
 
     assert.deepStrictEqual(listed(box), []);
     assert.deepStrictEqual(answers, []);
+    assert.ok(!box.disposed);
   });
 
-  test("Enter that arrives before the list for the last keys takes the text, not the old item", async () => {
+  test("an empty box with ports shows a line first and highlighted, and Enter on it creates nothing", async () => {
     await searchFinds();
-    // The item that was active for the empty box, with the text already further on
-    const [old] = box.items;
-    box.value = "80";
 
-    box.selectedItems = [old];
-    box.activeItems = [old];
+    for (const typed of ["", "80", "  "]) {
+      box.type(typed);
+    }
+    assert.deepStrictEqual(listed(box), [PICK_LINE, ...FOUND_LISTED]);
+    assert.strictEqual(box.activeItems[0], box.items[0]);
+    assert.ok(box.items[0].alwaysShow);
+
+    box.enter();
     box.enter();
     await tick();
 
+    assert.deepStrictEqual(answers, []);
+    assert.ok(!box.disposed);
+  });
+
+  test("a port the user moves to in a filtered list is taken with one Enter", async () => {
+    await searchFinds();
+    box.type("80");
+
+    box.activeItems = [entry(box, "8080")];
+    box.enter();
+    await tick();
+
+    assert.deepStrictEqual(answers, [8080]);
+  });
+
+  // In these, the window still has the list from before the last change when Enter is pressed
+
+  test("Enter before the rebuilt list, for a port that is not first, takes no other port", async () => {
+    await searchFinds();
+    // The window filters the list it has, and highlights the port the text names
+    const highlighted = placeOf(box, "8080");
+
+    box.type("8080");
+    box.enterAt(highlighted);
+    await tick();
+
+    assert.deepStrictEqual(answers, []);
+    assert.ok(!box.disposed);
+    box.enter();
+    await tick();
+    assert.deepStrictEqual(answers, [8080]);
+  });
+
+  test("Enter before the rebuilt list, for text that is part of a listed port, takes no listed port", async () => {
+    await searchFinds();
+    // For "80" the window's own filter highlights 8080, which holds the text
+    const highlighted = placeOf(box, "8080");
+
+    box.type("80");
+    box.enterAt(highlighted);
+    await tick();
+
+    assert.deepStrictEqual(answers, []);
+    assert.ok(!box.disposed);
+    box.enter();
+    await tick();
     assert.deepStrictEqual(answers, [80]);
+  });
+
+  test("Enter from a list that is several keys old takes no port, whichever it highlights", async () => {
+    await searchFinds();
+    // Not the first list: every list after it has to put its ports somewhere else again
+    box.type("8");
+    const places = FOUND.map(({ port }) => placeOf(box, String(port)));
+
+    for (const typed of ["80", "808", "8080"]) {
+      box.type(typed);
+    }
+    for (const place of places) {
+      box.enterAt(place);
+    }
+    await tick();
+
+    assert.deepStrictEqual(answers, []);
+    assert.ok(!box.disposed);
+  });
+
+  test("Enter before the rebuilt list, for text that only filters, creates nothing", async () => {
+    await searchFinds();
+    box.type("x");
+    // The note on the value that was not valid is highlighted
+    const highlighted = box.items.indexOf(box.activeItems[0]);
+
+    box.type("pyth");
+    box.enterAt(highlighted);
+    await tick();
+
+    assert.deepStrictEqual(answers, []);
+    assert.ok(!box.disposed);
+  });
+
+  test("Enter before the line for an emptied box arrives creates nothing", async () => {
+    await searchFinds();
+    box.type("80");
+    const highlighted = box.items.indexOf(box.activeItems[0]);
+
+    box.type("");
+    box.enterAt(highlighted);
+    await tick();
+
+    assert.deepStrictEqual(answers, []);
+    assert.ok(!box.disposed);
+  });
+
+  test("Enter as the search ends creates nothing for text that turns out to only filter", async () => {
+    box.type("node");
+    // Until the ports are there the text is not valid, and the note is what the window highlights
+    const highlighted = box.items.indexOf(box.activeItems[0]);
+
+    await searchFinds();
+    box.enterAt(highlighted);
+    await tick();
+
+    assert.deepStrictEqual(answers, []);
+    assert.ok(!box.disposed);
   });
 
   test("a failed search leaves a box that takes typed values", async () => {
@@ -235,7 +354,7 @@ suite("Creating a quick tunnel from the box (TUNNEL-101)", () => {
     const running = create();
     const box = await boxShown();
 
-    box.activeItems = [box.items[2]];
+    box.activeItems = [entry(box, "8080")];
     box.enter();
     await running;
 

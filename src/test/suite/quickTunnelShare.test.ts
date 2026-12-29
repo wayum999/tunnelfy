@@ -401,6 +401,188 @@ suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
   });
 });
 
+/** A window of its own: the clipboard module and the ready message, loaded once more */
+function newWindow(store: Pick<vscode.Memento, "get" | "update">) {
+  const files = ["../../utils/clipboard", "../../commands/quickTunnelShare"].map((file) => require.resolve(file));
+  const loaded = files.map((file) => require.cache[file]);
+  files.forEach((file) => delete require.cache[file]);
+  const clipboard: typeof import("../../utils/clipboard") = require(files[0]);
+  const share: typeof import("../../commands/quickTunnelShare") = require(files[1]);
+  files.forEach((file, i) => (require.cache[file] = loaded[i]));
+  clipboard.shareTokenCopyTimes(store);
+  return {
+    copyToken: (token: string) =>
+      clipboard.copyTokenToClipboard(token, { recordEvent: async () => undefined } as never),
+    ready: () => share.announceQuickTunnel(tunnels("running"), NO_PANELS, started("connected")),
+  };
+}
+
+suite("A tunnel token copied in another window (TUNNEL-101)", () => {
+  const LAST_COPY = "tunnelfy.lastTokenCopyAt";
+  const NOW = 1_800_000_000_000;
+  const TOKEN = "eyJmade-up-token-of-one-window";
+  let sandbox: sinon.SinonSandbox;
+  let desktop: ReturnType<typeof fakeDesktop>;
+  let store: TestMemento;
+  let warn: sinon.SinonSpy;
+
+  setup(() => {
+    sandbox = sinon.createSandbox();
+    desktop = fakeDesktop(sandbox);
+    store = new TestMemento();
+    sandbox.useFakeTimers({ now: NOW, toFake: ["Date", "setTimeout", "clearTimeout"] });
+    sandbox.stub(Messages, "showWarning").resolves("Continue");
+    warn = sandbox.spy(Logger.getInstance(), "warn");
+  });
+
+  teardown(() => sandbox.restore());
+
+  test("it is not overwritten, also by a window reloaded since", async () => {
+    await newWindow(store).copyToken(TOKEN);
+
+    await newWindow(store).ready();
+
+    assert.strictEqual(desktop.clipboard.text, TOKEN);
+    assert.deepStrictEqual(desktop.said(), [`${RUNNING} ${TOKEN_KEPT}`]);
+  });
+
+  test("it is not overwritten by a window that has a token of its own pending", async () => {
+    const window = newWindow(store);
+    await window.copyToken("eyJmade-up-token-copied-first");
+    await newWindow(store).copyToken(TOKEN);
+
+    await window.ready();
+
+    assert.strictEqual(desktop.clipboard.text, TOKEN);
+  });
+
+  for (const [when, at, kept] of [
+    ["just under 30 seconds old", NOW - 29_999, true],
+    ["30 seconds old", NOW - 30_000, false],
+    ["29 seconds ahead", NOW + 29_000, true],
+    ["31 seconds ahead", NOW + 31_000, false],
+  ] as const) {
+    test(`with a time ${when} the token is ${kept ? "kept" : "replaced, and not even read"}`, async () => {
+      await store.update(LAST_COPY, at);
+      desktop.clipboard.text = TOKEN;
+
+      await newWindow(store).ready();
+
+      assert.strictEqual(desktop.clipboard.text, kept ? TOKEN : URL_A);
+      assert.strictEqual(desktop.clipboard.readText.callCount, kept ? 1 : 0);
+    });
+  }
+
+  for (const [what, text] of [
+    ["ordinary text", "what was there"],
+    ["a command that holds a token", `cloudflared tunnel run --token ${TOKEN}`],
+  ]) {
+    test(`${what} is replaced, whatever the time says`, async () => {
+      await store.update(LAST_COPY, NOW);
+      desktop.clipboard.text = text;
+
+      await newWindow(store).ready();
+
+      assert.strictEqual(desktop.clipboard.text, URL_A);
+      assert.deepStrictEqual(desktop.said(), [`${RUNNING} ${COPIED}`]);
+    });
+  }
+
+  test("the clipboard is not read when no token was ever copied", async () => {
+    await newWindow(store).ready();
+
+    assert.strictEqual(desktop.clipboard.readText.callCount, 0);
+    assert.strictEqual(desktop.clipboard.text, URL_A);
+  });
+
+  test("only the time of the copy is stored", async () => {
+    const update = sandbox.spy(store, "update");
+
+    await newWindow(store).copyToken(TOKEN);
+
+    assert.deepStrictEqual(update.args, [[LAST_COPY, NOW]]);
+  });
+
+  test("the time is stored before the write of the token begins", async () => {
+    const kept = store.update.bind(store);
+    // Takes its time, as the editor may
+    store.update = async (key, value) => {
+      await Promise.resolve();
+      await kept(key, value);
+    };
+    const storedAtWrite: unknown[] = [];
+    desktop.asFake.writeText = async () => {
+      storedAtWrite.push(store.get(LAST_COPY));
+    };
+
+    await newWindow(store).copyToken(TOKEN);
+
+    assert.deepStrictEqual(storedAtWrite, [NOW]);
+  });
+
+  test("its own window does not overwrite it while the time is still being stored", async () => {
+    let stored!: () => void;
+    store.update = () => new Promise<void>((resolve) => (stored = resolve));
+    const window = newWindow(store);
+    const copying = window.copyToken(TOKEN);
+    await tick();
+    let reads = 0;
+    desktop.asFake.readText = async () => {
+      // Asked before the token was written, answered after it
+      const answer = desktop.clipboard.text;
+      if (++reads === 1) {
+        stored();
+        await copying;
+      }
+      return answer;
+    };
+    // The token was noted, so its window reads the clipboard
+    await window.ready();
+
+    assert.strictEqual(desktop.clipboard.text, TOKEN);
+    assert.deepStrictEqual(desktop.said(), [`${RUNNING} ${TOKEN_KEPT}`]);
+  });
+
+  test("a click on the row in the other window still replaces it", async () => {
+    await newWindow(store).copyToken(TOKEN);
+    const commands: Record<string, (item: unknown) => Promise<unknown>> = {};
+    sandbox.stub(vscode.commands, "registerCommand").callsFake(((id: string, handler: never) => {
+      commands[id] = handler;
+      return { dispose: () => undefined };
+    }) as never);
+    registerQuickTunnelCommands({ subscriptions: [] } as unknown as vscode.ExtensionContext, {
+      tunnelManager: { onTunnelEvent: NO_EVENTS },
+    } as any);
+
+    await commands["tunnelfy.copyQuickTunnelUrl"]({ tunnelUrl: URL_A });
+
+    assert.strictEqual(desktop.clipboard.text, URL_A);
+  });
+
+  test("a time that cannot be stored does not stop the token copy", async () => {
+    store.update = async () => {
+      throw new Error("made-up refusal");
+    };
+
+    await newWindow(store).copyToken(TOKEN);
+
+    assert.strictEqual(desktop.clipboard.text, TOKEN);
+    assert.ok(warn.calledWithMatch(sinon.match.any, "made-up refusal"));
+  });
+
+  test("a time that cannot be read does not stop the copy of the address or the message", async () => {
+    store.get = () => {
+      throw new Error("made-up refusal");
+    };
+
+    await newWindow(store).ready();
+
+    assert.strictEqual(desktop.clipboard.text, URL_A);
+    assert.deepStrictEqual(desktop.said(), [`${RUNNING} ${COPIED}`]);
+    assert.ok(warn.calledWithMatch(sinon.match.any, "made-up refusal"));
+  });
+});
+
 suite("Announcing a tunnel of the create command (TUNNEL-101)", () => {
   let sandbox: sinon.SinonSandbox;
   let desktop: ReturnType<typeof fakeDesktop>;

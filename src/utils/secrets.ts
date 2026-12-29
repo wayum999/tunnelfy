@@ -101,13 +101,22 @@ export function withoutUrlPassword(text: string): string {
   return withoutRememberedPasswords(text).replace(URL_PASSWORD, "//[redacted]@");
 }
 
+/** A tunnel token, wherever it stands in a text */
+const TUNNEL_TOKEN = /eyJ[A-Za-z0-9+\/_=.-]{8,}/g;
+const ONLY_A_TUNNEL_TOKEN = new RegExp(`^(?:${TUNNEL_TOKEN.source})$`);
+
+/** True when the whole text has the shape of a tunnel token */
+export function isTunnelToken(text: string): boolean {
+  return ONLY_A_TUNNEL_TOKEN.test(text);
+}
+
 /** What to replace, where the secret part can be told from the rest */
 const SECRET_PARTS: ReadonlyArray<readonly [RegExp, string]> = [
   // The quoted header may hold line breaks and quotes of its own, so all of it goes: up to the
   // words the runtime puts after the closing quote, or else to the end
   [/Bearer (?:[\s\S]*(?=" is an invalid header value)|[\s\S]*)/g, "Bearer [redacted]"],
   [/without null bytes[\s\S]*/g, "without null bytes [redacted]"],
-  [/eyJ[A-Za-z0-9+\/_=.-]{8,}/g, "[redacted]"],
+  [TUNNEL_TOKEN, "[redacted]"],
   // A quick tunnel's address is a run of words that can be this long, and it is public
   [/(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{37,}(?![A-Za-z0-9_-]|\.trycloudflare\.com)/g, "[redacted]"],
 ];

@@ -397,6 +397,22 @@ suite("Activation hygiene (TUNNEL-85, TUNNEL-86)", () => {
       await activate(context);
     };
 
+    // Through the command and the store that activation set up, so the wiring cannot be left out
+    test("the time of a token copy is kept where every window sees it", async () => {
+      sandbox.stub(CloudflareApiService.prototype, "getTunnelToken").resolves("eyJmade-up-token-at-activation");
+      sandbox.stub(vscode.env, "clipboard").value({ readText: async () => "", writeText: async () => undefined });
+      sandbox.stub(Messages, "showWarning").resolves("Continue");
+      sandbox.stub(Messages, "showInfo").resolves(undefined);
+      const handler = commandHandlers.get("tunnelfy.copyToken");
+      assert.ok(handler, "tunnelfy.copyToken was not registered");
+      const before = Date.now();
+
+      await handler({ tunnelId: "made-up-tunnel" });
+
+      const copiedAt = context.globalState.get<number>("tunnelfy.lastTokenCopyAt");
+      assert.ok(copiedAt !== undefined && copiedAt >= before && copiedAt <= Date.now(), String(copiedAt));
+    });
+
     test("the status bar tooltip says the check runs when a tunnel starts", () => {
       assert.strictEqual(statusBarItem.tooltip, "Tunnelfy: cloudflared is checked when a tunnel starts");
     });

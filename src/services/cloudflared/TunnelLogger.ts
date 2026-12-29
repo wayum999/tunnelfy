@@ -3,7 +3,13 @@ import * as path from "path";
 import * as fsPromises from "fs/promises";
 import { Logger, LogComponent } from "../../utils/logger";
 import * as crypto from "crypto";
-import { withoutUrlPassword } from "../../utils/secrets";
+import { AddressSecret, rememberUrlPassword, withoutUrlPassword } from "../../utils/secrets";
+
+type OutputSource = "stdout" | "stderr";
+const OUTPUT_SOURCES: readonly OutputSource[] = ["stdout", "stderr"];
+
+/** Longest unfinished line held back whole before it is written in part */
+const MAX_HELD = 64 * 1024;
 
 /**
  * TunnelLogger - Manages logging for Cloudflare tunnels
@@ -30,6 +36,10 @@ export class TunnelLogger {
   private readonly rotationBuffers: Map<string, string[]> = new Map();
   /** Bytes of child output appended since the last size check, per tunnel */
   private readonly bytesSinceCheck: Map<string, number> = new Map();
+  /** What to keep out of the output of the tunnels whose address carries a password */
+  private readonly secrets: Map<string, AddressSecret> = new Map();
+  /** The unfinished last line of each such output stream, not written yet */
+  private readonly held: Map<string, string> = new Map();
 
   constructor(
     private baseLogger: Logger,
@@ -80,14 +90,69 @@ export class TunnelLogger {
   }
 
   /**
+   * To be called before a tunnel starts. The user name and password of its target address are
+   * then left out of its output, and of the Output panel and extension.log.
+   * @param tunnelId The ID of the tunnel
+   * @param targetAddress The local address the tunnel is started for
+   */
+  protectOutput(tunnelId: string, targetAddress: string): void {
+    // What an earlier start held back goes out under that start's address
+    this.flushOutput(tunnelId);
+    const secret = rememberUrlPassword(targetAddress);
+    if (secret) {
+      this.secrets.set(tunnelId, secret);
+    } else {
+      this.secrets.delete(tunnelId);
+    }
+  }
+
+  /**
    * Appends child process output to the tunnel's current log file. Child output must go
    * through here, never through a pipe into a stream: rotation replaces the stream, and
    * a pipe would keep writing to the ended one. Never throws; while a rotation is in
-   * progress the chunk is buffered and written to the new file.
+   * progress the chunk is buffered and written to the new file. For a protected tunnel an
+   * unfinished line waits for its end, as the password may be split between two chunks.
    * @param tunnelId The ID of the tunnel
    * @param chunk Output from the child
+   * @param source The stream it came from; each has its own unfinished line
    */
-  appendOutput(tunnelId: string, chunk: string): void {
+  appendOutput(tunnelId: string, chunk: string, source: OutputSource = "stdout"): void {
+    const secret = this.secrets.get(tunnelId);
+    if (!secret) {
+      this.writeOutput(tunnelId, chunk);
+      return;
+    }
+    const key = `${source}:${tunnelId}`;
+    const text = ((this.held.get(key) ?? "") + chunk).replace(secret.pattern, "[redacted]");
+    let end = text.lastIndexOf("\n") + 1;
+    if (text.length - end > MAX_HELD) {
+      // A line that does not end: all of it goes but what could still turn out to be the
+      // password, with the character before it and the "@" after it
+      end = Math.max(end, text.length - secret.longest - 2);
+    }
+    this.held.set(key, text.slice(end));
+    if (end > 0) {
+      this.writeOutput(tunnelId, text.slice(0, end));
+    }
+  }
+
+  /**
+   * Writes the unfinished lines held back for a tunnel. To be called once its output has ended.
+   * @param tunnelId The ID of the tunnel
+   */
+  flushOutput(tunnelId: string): void {
+    for (const source of OUTPUT_SOURCES) {
+      const key = `${source}:${tunnelId}`;
+      const rest = this.held.get(key);
+      this.held.delete(key);
+      if (rest) {
+        this.writeOutput(tunnelId, rest);
+      }
+    }
+  }
+
+  /** Writes text to the tunnel's current log file, or holds it while that is rotated. Never throws. */
+  private writeOutput(tunnelId: string, chunk: string): void {
     try {
       const buffer = this.rotationBuffers.get(tunnelId);
       if (buffer) {
@@ -321,7 +386,7 @@ export class TunnelLogger {
       const held = this.rotationBuffers.get(tunnelId) ?? [];
       this.rotationBuffers.delete(tunnelId);
       for (const chunk of held) {
-        this.appendOutput(tunnelId, chunk);
+        this.writeOutput(tunnelId, chunk);
       }
     }
   }
@@ -370,6 +435,9 @@ export class TunnelLogger {
    * Should be called when shutting down the logger
    */
   async dispose(): Promise<void> {
+    for (const tunnelId of this.secrets.keys()) {
+      this.flushOutput(tunnelId);
+    }
     for (const stream of this.activeStreams.values()) {
       stream.end();
     }

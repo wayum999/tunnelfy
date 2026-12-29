@@ -432,6 +432,9 @@ export class TunnelProcessRegistry implements vscode.Disposable {
           this.logger.warn(LogComponent.TUNNEL, `Output handler failed for tunnel ${tunnelId}: ${errorCode(error)}`);
         }
       };
+      // A character split between two reads is put together before it is passed on
+      child.stdout?.setEncoding("utf8");
+      child.stderr?.setEncoding("utf8");
       child.stdout?.on("data", forward("stdout"));
       child.stderr?.on("data", forward("stderr"));
 

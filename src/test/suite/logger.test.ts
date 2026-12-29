@@ -221,6 +221,15 @@ suite("No secret in the Output panel or the log file", () => {
     );
   });
 
+  test("an object that refers to itself does not break logging", async () => {
+    const loop: Record<string, unknown> = { header: "Bearer SECRETBEARER" };
+    loop.self = loop;
+
+    logger.error(LogComponent.API, "a loop:", loop);
+
+    await assertLogged(["a loop: [value that cannot be written]"], ["SECRET"]);
+  });
+
   test("only the secret part is replaced, and ids and public addresses stay", async () => {
     const address = "https://rural-hearings-concentrations-distributed.trycloudflare.com";
     const where = `/accounts/${ACCOUNT_ID}/cfd_tunnel/${TUNNEL_ID}`;

@@ -7,6 +7,7 @@ import { Messages } from "../utils/messages";
 import { Logger, LogComponent } from "../utils/logger";
 import { checkAndPromptCloudflared } from '../utils/cloudflaredUtils';
 import { CloudflaredNotFoundError, ExplainedStartError, StopResult } from "../services/cloudflared";
+import { hasAtWithoutScheme, rememberUrlPassword } from "../utils/secrets";
 
 /**
  * Tells the user what a quick-tunnel stop actually did; the "stopped" message
@@ -72,6 +73,9 @@ export function registerQuickTunnelCommands(
           placeHolder: "http://localhost:8080",
           ignoreFocusOut: true,
           validateInput: (value) => {
+            if (hasAtWithoutScheme(value)) {
+              return Messages.ADDRESS_INPUT_VALIDATION_ERROR;
+            }
             // First try to parse as URL
             try {
               new URL(value);
@@ -105,6 +109,7 @@ export function registerQuickTunnelCommands(
 
         // Only pass the name if it's not empty
         const tunnelName = name.trim() || undefined;
+        rememberUrlPassword(portInput);
         logger.info(
           LogComponent.COMMAND,
           `Creating quick tunnel${tunnelName ? ` "${tunnelName}"` : ""} ${

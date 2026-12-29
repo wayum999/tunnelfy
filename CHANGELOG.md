@@ -2,7 +2,7 @@
 
 All notable changes to the "tunnelfy" extension will be documented in this file.
 
-## [Unreleased]
+## [0.4.1] - 2026-12-29
 
 - FIXED: The "Tunnel started" message and the Stop Tunnel list now show `[redacted]` in place of the user name and password of a local address.
 - FIXED: The password of a local address is no longer saved in the tunnel's config file or in VS Code's storage. What earlier versions saved there is removed when Tunnelfy starts. The tunnel is still given the address as you typed it.

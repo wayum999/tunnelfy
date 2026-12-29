@@ -30,6 +30,8 @@ export class Messages {
     "Active profile updated successfully";
   static readonly NO_PROFILES_FOUND =
     "No Cloudflare accounts found for this API key";
+  static readonly NO_ACTIVE_PROFILE =
+    "No active profile found. Create one with Tunnelfy: Create Profile, or choose one in the Profiles view.";
 
   // Tunnel Messages
   static readonly TUNNEL_CREATED = (name: string) =>
@@ -60,6 +62,8 @@ export class Messages {
   static readonly TUNNEL_URL_COPIED = "Tunnel URL copied to clipboard";
   static readonly NO_TUNNEL_URL = "No tunnel URL available";
   static readonly TUNNELS_REFRESHED = "Tunnel list has been refreshed.";
+  static readonly NO_TUNNELS_FOR_SERVICE =
+    "No tunnels available. Create a profile and then a tunnel, with Tunnelfy: Create Profile and Tunnelfy: Create Tunnel.";
   static readonly TUNNEL_LIST_FAILED = (error: unknown) =>
     failed("Could not load tunnels from Cloudflare", error);
   static readonly ERROR_REFRESH_TUNNELS = (error: unknown) =>
@@ -106,7 +110,8 @@ export class Messages {
   // Open and Show QR Code, from the ready message, a row or the Command Palette
   static readonly QUICK_TUNNEL_OPEN_ACTION = "Open";
   static readonly QUICK_TUNNEL_PICK_OPEN = "Select a quick tunnel to open";
-  static readonly QUICK_TUNNEL_NONE = "No quick tunnel is running.";
+  static readonly QUICK_TUNNEL_NONE =
+    "No quick tunnel is running. Start one with Tunnelfy: Create Quick Tunnel.";
   static readonly QUICK_TUNNEL_GONE = "That quick tunnel has stopped, so its address no longer works.";
   static readonly QUICK_TUNNEL_NOT_OPENED = (url: string) => `The browser was not opened. The address is ${url}.`;
   static readonly QUICK_TUNNEL_QR_ACTION = "Show QR Code";

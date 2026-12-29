@@ -1091,3 +1091,79 @@ suite("The Get Started steps of a profile and a permanent tunnel", () => {
     });
   }
 });
+
+// From the command to the screen, over the real manager and API service, with no profile chosen.
+// The words are written out here, so that a change of them is seen.
+suite("A button pressed before what it needs says what comes first", () => {
+  let sandbox: sinon.SinonSandbox;
+  let window: FakeWindow;
+  let fetch: sinon.SinonStub;
+  let api: CloudflareApiService;
+  let manager: TunnelManager;
+  let registry: TunnelProcessRegistry;
+  let commands: Record<string, (...args: unknown[]) => Promise<unknown>>;
+  let folder: string;
+
+  setup(() => {
+    sandbox = sinon.createSandbox();
+    window = fakeWindow(sandbox);
+    commands = {};
+    sandbox.stub(vscode.commands, "registerCommand").callsFake(((id: string, handler: () => Promise<unknown>) => {
+      commands[id] = handler;
+      return { dispose: () => undefined };
+    }) as never);
+    sandbox.stub(vscode.window, "showInputBox").resolves("web");
+    sandbox.stub(vscode.window, "showQuickPick").callsFake((async (items: any[]) => items[0]) as never);
+    fetch = sandbox.stub(globalThis, "fetch").rejects(new Error("no request is expected"));
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), "tunnelfy-"));
+
+    const context = {
+      subscriptions: [],
+      globalStoragePath: folder,
+      globalState: new TestMemento(),
+    } as unknown as vscode.ExtensionContext;
+    const profiles = { getActiveProfile: async () => null } as any;
+    const { logger } = createRecordingLogger();
+    api = new CloudflareApiService(context, profiles);
+    registry = new TunnelProcessRegistry({ memento: new TestMemento(), logger, spawn: createFakeSpawn().spawn });
+    manager = new TunnelManager(context, logger, api, profiles, registry);
+    registerTunnelCommands(context, manager, api, {} as any, profiles, {} as any, {} as any, logger);
+  });
+
+  teardown(() => {
+    sandbox.restore();
+    registry.dispose();
+    manager.dispose();
+    fs.rmSync(folder, { recursive: true, force: true });
+  });
+
+  const noProfile =
+    "No active profile found. Create one with Tunnelfy: Create Profile, or choose one in the Profiles view.";
+
+  const shown = () => window.shown.map(({ kind, message }) => [kind, message]);
+
+  test("Create Tunnel without a profile says how to create or choose one", async () => {
+    await commands["tunnelfy.createTunnel"]();
+
+    // The whole reason is there: nothing took it for a secret
+    assert.deepStrictEqual(shown(), [["error", `Failed to create tunnel: ${noProfile}`]]);
+    assert.strictEqual(fetch.callCount, 0);
+  });
+
+  test("a request that needs the API key says the same without a profile", async () => {
+    await assert.rejects(api.listZones(), { message: noProfile });
+    assert.strictEqual(fetch.callCount, 0);
+  });
+
+  test("Generate Service with no tunnel to choose names the commands that make one", async () => {
+    await commands["tunnelfy.generateService"]();
+
+    assert.deepStrictEqual(shown(), [
+      [
+        "info",
+        "No tunnels available. Create a profile and then a tunnel, with Tunnelfy: Create Profile and Tunnelfy: Create Tunnel.",
+      ],
+    ]);
+    assert.strictEqual(fetch.callCount, 0);
+  });
+});

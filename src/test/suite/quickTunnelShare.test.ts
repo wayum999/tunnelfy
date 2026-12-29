@@ -811,7 +811,7 @@ suite("Open a quick tunnel in the browser (TUNNEL-101)", () => {
 
     await open();
 
-    assert.deepStrictEqual(desktop.said(), ["No quick tunnel is running."]);
+    assert.deepStrictEqual(desktop.said(), ["No quick tunnel is running. Start one with Tunnelfy: Create Quick Tunnel."]);
     assert.deepStrictEqual([opened, pick.callCount], [[], 0]);
   });
 

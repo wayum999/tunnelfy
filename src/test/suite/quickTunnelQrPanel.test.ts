@@ -277,7 +277,7 @@ suite("Show QR Code from a row, the palette and the ready message (TUNNEL-101)",
 
     await show();
 
-    assert.deepStrictEqual(said, ["No quick tunnel is running."]);
+    assert.deepStrictEqual(said, ["No quick tunnel is running. Start one with Tunnelfy: Create Quick Tunnel."]);
     assert.deepStrictEqual([created.length, pick.callCount], [0, 0]);
   });
 

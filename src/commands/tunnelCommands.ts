@@ -673,7 +673,7 @@ export function registerTunnelCommands(
           // If called from command palette or title bar, show QuickPick to select tunnel
           const allTunnels = await apiService.listTunnels();
           if (!allTunnels || allTunnels.length === 0) {
-            await Messages.showInfo("No tunnels available.");
+            await Messages.showInfo(Messages.NO_TUNNELS_FOR_SERVICE);
             return;
           }
 

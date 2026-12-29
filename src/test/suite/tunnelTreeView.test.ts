@@ -1,6 +1,9 @@
 import * as assert from "assert";
 import * as vscode from "vscode";
 import * as sinon from "sinon";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import {
   TunnelTreeItem,
   TunnelGroupItem,
@@ -10,6 +13,7 @@ import {
 import { TunnelManager } from "../../services/cloudflared";
 import { ProfileManager } from "../../services/profileManager";
 import { Logger } from "../../utils/logger";
+import { TunnelConfig } from "../../services/cloudflared/TunnelConfig";
 
 interface MenuEntry {
   command: string;
@@ -108,6 +112,46 @@ suite("TunnelTreeView Test Suite", () => {
   teardown(() => {
     sinon.restore();
     mockEventEmitter.dispose();
+  });
+
+  test("a stored address that is cut apart gives the tunnel list no port (TUNNEL-117)", async () => {
+    const stored = [
+      "http://localhost:3000/pkg@1.0",
+      "http://localhost:8080/?email=a@example.com",
+      "http://localhost:8080/x@localhost:3000",
+    ];
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "tunnelfy-port-"));
+    try {
+      const configs = path.join(folder, ".tunnelfy", "configs");
+      fs.mkdirSync(configs, { recursive: true });
+      // As an earlier version saved them
+      stored.forEach((service, index) =>
+        fs.writeFileSync(path.join(configs, `cut-${index}.json`), JSON.stringify({ ingress: [{ service }] })),
+      );
+      const silent = { info: () => {}, error: () => {}, debug: () => {}, warn: () => {} } as unknown as Logger;
+      const config = new TunnelConfig({ subscriptions: [] } as unknown as vscode.ExtensionContext, silent, folder);
+      (mockTunnelManager.getTunnelConfig as sinon.SinonStub).callsFake((id: string) => config.loadTunnelConfig(id));
+      (mockTunnelManager.listTunnels as sinon.SinonStub).resolves(
+        stored.map((_, index) => ({
+          id: `cut-${index}`,
+          name: `Cut ${index}`,
+          connections: [{}],
+          remote_config: false,
+          is_running_locally: true,
+        })),
+      );
+
+      const items = (await tunnelTreeDataProvider.getChildren(
+        new TunnelGroupItem("Locally Managed", "local"),
+      )) as TunnelTreeItem[];
+
+      assert.deepStrictEqual(
+        items.map((item) => [item.tunnelId, item.port]),
+        stored.map((_, index) => [`cut-${index}`, undefined]),
+      );
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   test("TunnelTreeItem should be created with correct properties", () => {

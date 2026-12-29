@@ -119,6 +119,32 @@ suite("Tunnel commands", () => {
       assert.deepStrictEqual(items.map((i) => [i.tunnelId, i.label]), [["mine", "My Tunnel"]]);
     });
 
+    test("the target is listed without its user name and password (TUNNEL-117)", async () => {
+      const items = await ownedTunnelStopItems(
+        { listOwnedTunnels: () => [{ ...owned, target: "http://admin:made-up-listed@localhost:3000" }] } as any,
+        { listTunnels: async () => cloudflareTunnels } as any,
+      );
+      assert.deepStrictEqual(items.map((i) => i.detail), ["Target: http://[redacted]@localhost:3000"]);
+    });
+
+    // Saved by an earlier version. What is left behind the "@" can look like another target
+    test("of a stored address that is cut apart only the scheme is listed (TUNNEL-117)", async () => {
+      const stored = [
+        "http://localhost:3000/pkg@1.0",
+        "http://localhost:8080/?email=a@example.com",
+        "http://localhost:8080/x@localhost:3000",
+      ];
+      const details: Array<string | undefined> = [];
+      for (const target of stored) {
+        const [item] = await ownedTunnelStopItems(
+          { listOwnedTunnels: () => [{ ...owned, target }] } as any,
+          { listTunnels: async () => cloudflareTunnels } as any,
+        );
+        details.push(item.detail);
+      }
+      assert.deepStrictEqual(details, stored.map(() => "Target: http://[redacted]"));
+    });
+
     test("a tunnel id with several tracked processes is listed once", async () => {
       const items = await ownedTunnelStopItems(
         { listOwnedTunnels: () => [owned, { ...owned, pid: 102 }] } as any,
@@ -859,6 +885,13 @@ suite("Tunnel commands", () => {
       fs.rmSync(folder, { recursive: true, force: true });
     });
 
+    /** Every byte that is on disk for the tunnels, config files and logs alike */
+    function onDisk(): string {
+      const names = fs.readdirSync(folder, { recursive: true }) as string[];
+      const files = names.map((name) => path.join(folder, name)).filter((file) => fs.statSync(file).isFile());
+      return files.map((file) => fs.readFileSync(file, "utf8")).join("\n");
+    }
+
     /** The services in the configuration files written for named tunnels */
     function savedServices(): string[] {
       const files = fs.readdirSync(folder, { recursive: true }) as string[];
@@ -910,6 +943,45 @@ suite("Tunnel commands", () => {
         assert.ok(window.texts.some((shown) => shown.includes(address)), JSON.stringify(window.texts));
       });
     }
+
+    test("a permanent tunnel's password reaches cloudflared, not the screen or the disk (TUNNEL-117)", async () => {
+      typed = "http://user:made up started@localhost:8080";
+      const clean = "http://[redacted]@localhost:8080";
+
+      await commands["tunnelfy.startTunnel"]();
+
+      assert.deepStrictEqual(spawn.children[0].args, ["tunnel", "--no-autoupdate", "--url", typed, "run"]);
+      assert.deepStrictEqual(savedServices(), [clean]);
+      assert.deepStrictEqual(manager.listOwnedTunnels().map((tunnel) => tunnel.target), [clean]);
+      assert.ok(window.texts.some((shown) => shown.includes(`(target: ${clean})`)), JSON.stringify(window.texts));
+      assert.ok(!window.texts.join("\n").includes("made up"), JSON.stringify(window.texts));
+      assert.strictEqual((await manager.stopTunnel("tunnel-id")).outcome, "stopped");
+      assert.ok(!onDisk().includes("made up"), onDisk());
+    });
+
+    test("a quick tunnel's password reaches cloudflared, not the screen or the disk (TUNNEL-117)", async () => {
+      typed = "http://user:made up quick@localhost:8080";
+      const clean = "http://[redacted]@localhost:8080";
+
+      const events: string[] = [];
+      const listening = manager.onTunnelEvent((event) => events.push(event.message ?? ""));
+
+      const pending = commands["tunnelfy.createQuickTunnel"]();
+      for (let i = 0; i < 500 && spawn.children.length === 0; i++) {
+        await wait(10);
+      }
+      await wait(5);
+      spawn.children[0].write("INF |  https://alpha-bravo.trycloudflare.com  |\n", "stderr");
+      await pending;
+      listening.dispose();
+
+      assert.deepStrictEqual(spawn.children[0].args, ["tunnel", "--no-autoupdate", "--url", typed]);
+      assert.deepStrictEqual(manager.listOwnedTunnels().map((tunnel) => tunnel.target), [clean]);
+      assert.ok(events.includes(`Quick tunnel started for ${clean}`), JSON.stringify(events));
+      assert.ok(!events.join("\n").includes("made up"), JSON.stringify(events));
+      assert.ok(window.texts.length > 0 && !window.texts.join("\n").includes("made up"), JSON.stringify(window.texts));
+      assert.ok(!onDisk().includes("made up"), onDisk());
+    });
 
     const refused = [
       "22/tcp",

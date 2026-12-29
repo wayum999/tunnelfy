@@ -2,7 +2,7 @@
  * The one rule for a typed port or address (TUNNEL-115). Text that is not wholly one of the forms
  * below is refused: reading only the start of it can make another port public than the one meant.
  */
-import { hasAtWithoutScheme } from "../utils/secrets";
+import { hasUnreadablePassword } from "../utils/secrets";
 
 const DIGITS = /^\d+$/;
 
@@ -30,8 +30,8 @@ function parses(address: string): boolean {
  * @returns a port on this computer, or an address with a scheme, or nothing if the text is not valid
  */
 export function readLocalAddress(text: string): number | string | undefined {
-  // Also when the "@" is only in a path: without a scheme and "//" a password cannot be told apart
-  if (hasAtWithoutScheme(text)) {
+  // Also when the "@" is only in a path: a password that was cut apart there cannot be told from one
+  if (hasUnreadablePassword(text)) {
     return undefined;
   }
   const typed = text.trim();

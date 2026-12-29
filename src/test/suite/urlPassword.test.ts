@@ -13,7 +13,7 @@ import * as cloudflaredUtils from "../../utils/cloudflaredUtils";
 import * as listeningPorts from "../../services/listeningPorts";
 import { Logger, LogComponent } from "../../utils/logger";
 import { Messages } from "../../utils/messages";
-import { hasAtWithoutScheme, rememberUrlPassword } from "../../utils/secrets";
+import { hasUnreadablePassword, rememberUrlPassword } from "../../utils/secrets";
 import { TunnelTreeItem } from "../../views/tunnelTreeView";
 import { createFakeKill, createFakeSpawn, createRecordingLogger, FakeChild, FakeSpawn, wait } from "./fakeProcess";
 import { TestMemento } from "./testUtils";
@@ -144,6 +144,16 @@ suite("A target address's password in a tunnel's own log (TUNNEL-114)", () => {
       checks.push(check);
       return check;
     };
+    // A check looks at the size of the file, which on a busy machine lags behind what was appended
+    const writtenOut = () =>
+      new Promise<unknown>((resolve) => {
+        const stream: fs.WriteStream | undefined = (small as any).activeStreams.get(TUNNEL_ID);
+        if (stream && !stream.writableEnded) {
+          stream.write("", resolve);
+        } else {
+          setImmediate(resolve);
+        }
+      });
     small.protectOutput(TUNNEL_ID, address);
 
     for (let i = 0; i < 120; i++) {
@@ -151,7 +161,7 @@ suite("A target address's password in a tunnel's own log (TUNNEL-114)", () => {
       const cut = line.indexOf("up-four");
       small.appendOutput(TUNNEL_ID, line.slice(0, cut));
       if (i % 10 === 0) {
-        await new Promise((resolve) => setImmediate(resolve));
+        await writtenOut();
       }
       small.appendOutput(TUNNEL_ID, line.slice(cut));
     }
@@ -190,21 +200,23 @@ suite("A target address's password in a tunnel's own log (TUNNEL-114)", () => {
 
   test("a line that never ends is not held in memory, and the password in it is still left out", async function () {
     this.timeout(20000);
-    const address = "http://user:made up seven@localhost";
+    const address = "http://user:made up\u00a0\u00a0\u00a0seven@localhost";
+    // The longest form it is printed in
+    const printed = address.replace(/\u00a0/g, "\\u00a0");
     const padding = "x".repeat(70 * 1024);
     const held = () => [...(tunnelLogger as any).held.values()].join("").length;
 
     // The long line is cut off at every place inside the address
-    for (let cut = 1; cut < address.length; cut++) {
+    for (let cut = 1; cut < printed.length; cut++) {
       tunnelLogger.protectOutput(TUNNEL_ID, address);
-      append(padding + address.slice(0, cut));
+      append(padding + printed.slice(0, cut));
       assert.ok(held() < 200, `${held()} characters held`);
-      append(address.slice(cut));
+      append(printed.slice(cut));
       append("\n");
     }
 
     const expected = `${padding}http://[redacted]@localhost\n`;
-    assert.strictEqual(await written(), expected.repeat(address.length - 1));
+    assert.strictEqual(await written(), expected.repeat(printed.length - 1));
   });
 
   test("it is left out in every form it may be printed in", async () => {
@@ -224,6 +236,27 @@ suite("A target address's password in a tunnel's own log (TUNNEL-114)", () => {
 
     assert.strictEqual(await written(), "url:http://[redacted]@localhost\n".repeat(forms.length));
   });
+
+  // cloudflared quotes some lines as Go does, which writes what is not printable as an escape
+  for (const [name, character, escape] of [
+    ["a non-breaking space", "\u00a0", "\\u00a0"],
+    ["a tab", "\t", "\\t"],
+    ["a control character", "\u0001", "\\x01"],
+    ["an invisible character above U+FFFF", "\u{e0001}", "\\U000e0001"],
+  ] as const) {
+    test(`it is left out where ${name} in it is printed as an escape (TUNNEL-117)`, async () => {
+      const address = `http://user:made${character}up-escaped@localhost:8080`;
+      tunnelLogger.protectOutput(TUNNEL_ID, address);
+
+      const output = refused(address.replace(character, escape));
+      for (let cut = 1; cut < output.length; cut++) {
+        append(output.slice(0, cut));
+        append(output.slice(cut));
+      }
+
+      assert.strictEqual(await written(), refused("http://[redacted]@localhost:8080").repeat(output.length - 1));
+    });
+  }
 
   test("a user name without a password is left out too", async () => {
     tunnelLogger.protectOutput(TUNNEL_ID, "http://made up nine@localhost");
@@ -585,6 +618,27 @@ suite("Addresses the two address boxes refuse (TUNNEL-114)", () => {
   ];
 
   for (const [kind, boxCheck] of addressBoxes) {
+    test(`a password that cuts the host part apart is refused by the box for a ${kind} (TUNNEL-117)`, async () => {
+      const check = await boxCheck();
+
+      for (const address of [
+        "http://user:12/34@localhost",
+        "http://user:12#34@localhost",
+        "http://user:12?34@localhost",
+        "http://user:12\\34@localhost",
+        "http://user:/made-up@localhost:8080",
+        "tcp://user:/made-up@localhost:8080",
+        "http://user:?made/up@localhost",
+        "http://user:#made/up@localhost",
+        "http://user:\\made/up@localhost",
+        "tcp:////user:made-up@localhost:22",
+        "tcp:///user:made-up@localhost:22",
+        "ssh:////user:made-up@localhost:22",
+      ]) {
+        assert.strictEqual(check(address), Messages.ADDRESS_INPUT_VALIDATION_ERROR, `"${address}"`);
+      }
+    });
+
     test(`a slash in the password is refused by the box for a ${kind}, a space is not`, async () => {
       const check = await boxCheck();
 
@@ -598,7 +652,7 @@ suite("Addresses the two address boxes refuse (TUNNEL-114)", () => {
       for (const address of REFUSED_WITH_AN_AT) {
         assert.strictEqual(check(address), Messages.ADDRESS_INPUT_VALIDATION_ERROR, `"${address}"`);
         // The box refuses most of these for their form too, so the rule about passwords is also asked
-        assert.ok(hasAtWithoutScheme(address), `"${address}"`);
+        assert.ok(hasUnreadablePassword(address), `"${address}"`);
       }
     });
 

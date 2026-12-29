@@ -30,7 +30,8 @@ import { SystemServiceGenerator } from './services/systemServiceGenerator';
 import { ServiceGenerator } from './services/serviceGenerator';
 import { CloudflaredService } from './services/cloudflared/CloudflaredService';
 import { checkAndPromptCloudflared, initCloudflaredUi, requireCloudflared } from './utils/cloudflaredUtils';
-import { shareTokenCopyTimes } from './utils/clipboard';
+import { clearLeftTokenAtStart, clearTokenAtClose, shareTokenCopyTimes } from './utils/clipboard';
+import { setUpClearAtClose } from './utils/systemClipboard';
 import { openWalkthrough, stepReached } from './services/walkthroughProgress';
 
 let cloudflaredStatusBarItem: vscode.StatusBarItem;
@@ -78,6 +79,15 @@ export async function activate(context: vscode.ExtensionContext) {
         const tokenAuditService = new TokenAuditService(context);
         // So that a token copied in one window is not overwritten by another
         shareTokenCopyTimes(context.globalState);
+        // Read now: in deactivate the API that says what kind of window this is no longer answers
+        setUpClearAtClose({
+            platform: process.platform,
+            remoteName: vscode.env.remoteName,
+            desktop: vscode.env.uiKind === vscode.UIKind.Desktop,
+            systemRoot: process.env.SystemRoot || process.env.windir,
+        });
+        // A token an earlier window left behind; runs in the background
+        context.subscriptions.push(clearLeftTokenAtStart());
         const manager = new TunnelManager(context, logger, apiService, profileManager, undefined, {
             locate: () => requireCloudflared(logger),
         });
@@ -231,6 +241,8 @@ export async function stopOwnedTunnels(
 }
 
 export function deactivate(): Promise<void> {
+    // First, so that the token is handed to the system's tools at once; runs beside the tunnel stop
+    const clipboardCleared = clearTokenAtClose();
     if (cloudflaredStatusBarItem) {
         cloudflaredStatusBarItem.dispose();
     }
@@ -240,5 +252,7 @@ export function deactivate(): Promise<void> {
     const manager = tunnelManager;
     tunnelManager = undefined;
     // Disposed only once its tunnels are stopped: the stop path still reports through its listener
-    return stopOwnedTunnels(manager).finally(() => manager?.dispose());
+    return stopOwnedTunnels(manager)
+        .finally(() => manager?.dispose())
+        .finally(() => clipboardCleared);
 }

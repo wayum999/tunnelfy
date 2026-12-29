@@ -410,7 +410,10 @@ suite("A target address's password on screen and in extension.log (TUNNEL-114)",
     typeInAddressBox(sandbox, () => "http://user:12 made up@localhost:8080");
     registerQuickTunnelCommands(
       { subscriptions: [] } as unknown as vscode.ExtensionContext,
-      { addQuickTunnel: async () => undefined, tunnelManager: { listOwnedTunnels: () => [] } } as any,
+      {
+        addQuickTunnel: async () => undefined,
+        tunnelManager: { listOwnedTunnels: () => [], onTunnelEvent: () => ({ dispose: () => undefined }) },
+      } as any,
     );
 
     await commands["tunnelfy.createQuickTunnel"]();
@@ -548,7 +551,9 @@ suite("Addresses the two address boxes refuse (TUNNEL-114)", () => {
 
   const addressBoxes: ReadonlyArray<readonly [string, () => Promise<Check>]> = [
     ["quick tunnel", async () => {
-      registerQuickTunnelCommands(context(), { tunnelManager: { listOwnedTunnels: () => [] } } as any);
+      registerQuickTunnelCommands(context(), {
+        tunnelManager: { listOwnedTunnels: () => [], onTunnelEvent: () => ({ dispose: () => undefined }) },
+      } as any);
       // The command goes on only once its box is left
       waiting = commands["tunnelfy.createQuickTunnel"]();
       for (let i = 0; i < 100 && !boxes[0]?.shown; i++) {

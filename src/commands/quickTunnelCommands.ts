@@ -10,7 +10,8 @@ import { CloudflaredNotFoundError, ExplainedStartError, StopResult } from "../se
 import { rememberUrlPassword } from "../utils/secrets";
 import { findListeningPorts } from "../services/listeningPorts";
 import { pickAddress } from "./portPicker";
-import { announceQuickTunnel, openQuickTunnel } from "./quickTunnelShare";
+import { announceQuickTunnel, openQuickTunnel, showQuickTunnelQr } from "./quickTunnelShare";
+import { QuickTunnelQrPanels } from "../views/quickTunnelQrPanel";
 
 /**
  * Tells the user what a quick-tunnel stop actually did; the "stopped" message
@@ -77,6 +78,8 @@ export function registerQuickTunnelCommands(
 ): vscode.Disposable[] {
   const disposables: vscode.Disposable[] = [];
   const logger = Logger.getInstance();
+  const qrPanels = new QuickTunnelQrPanels(quickTunnelProvider.tunnelManager);
+  disposables.push(qrPanels);
 
   // Create Quick Tunnel Command
   disposables.push(
@@ -133,8 +136,8 @@ export function registerQuickTunnelCommands(
         const result = await quickTunnelProvider.addQuickTunnel(target, tunnelName);
         if (result) {
           // Not awaited: the wait for the connection must not hold up another start
-          void announceQuickTunnel(quickTunnelProvider.tunnelManager, result).catch((error: unknown) =>
-            logger.error(LogComponent.COMMAND, "Failed to announce the quick tunnel", error),
+          void announceQuickTunnel(quickTunnelProvider.tunnelManager, qrPanels, result).catch(
+            (error: unknown) => logger.error(LogComponent.COMMAND, "Failed to announce the quick tunnel", error),
           );
         }
       } catch (error: unknown) {
@@ -213,22 +216,36 @@ export function registerQuickTunnelCommands(
     ),
   );
 
-  // Open Quick Tunnel Command
-  disposables.push(
-    vscode.commands.registerCommand(
-      "tunnelfy.openQuickTunnel",
-      async (item?: QuickTunnelTreeItem) => {
-        try {
-          const tunnelId =
-            item?.tunnelId ?? (await chooseQuickTunnel(quickTunnelProvider, Messages.QUICK_TUNNEL_PICK_OPEN));
-          if (tunnelId) {
-            await openQuickTunnel(quickTunnelProvider.tunnelManager, tunnelId);
-          }
-        } catch (error) {
-          logger.error(LogComponent.COMMAND, "Failed to open the quick tunnel", error);
-          await Messages.showError(Messages.ERROR_GENERIC(error));
+  // Open and Show QR Code act on the row's tunnel, or on the one chosen
+  const tunnelAction = (
+    command: string,
+    placeHolder: string,
+    failure: string,
+    act: (tunnelId: string) => Promise<void>,
+  ) =>
+    vscode.commands.registerCommand(command, async (item?: QuickTunnelTreeItem) => {
+      try {
+        const tunnelId = item?.tunnelId ?? (await chooseQuickTunnel(quickTunnelProvider, placeHolder));
+        if (tunnelId) {
+          await act(tunnelId);
         }
-      },
+      } catch (error) {
+        logger.error(LogComponent.COMMAND, failure, error);
+        await Messages.showError(Messages.ERROR_GENERIC(error));
+      }
+    });
+  disposables.push(
+    tunnelAction(
+      "tunnelfy.openQuickTunnel",
+      Messages.QUICK_TUNNEL_PICK_OPEN,
+      "Failed to open the quick tunnel",
+      (tunnelId) => openQuickTunnel(quickTunnelProvider.tunnelManager, tunnelId),
+    ),
+    tunnelAction(
+      "tunnelfy.showQuickTunnelQr",
+      Messages.QUICK_TUNNEL_PICK_QR,
+      "Failed to show the quick tunnel's QR code",
+      (tunnelId) => showQuickTunnelQr(quickTunnelProvider.tunnelManager, qrPanels, tunnelId),
     ),
   );
 

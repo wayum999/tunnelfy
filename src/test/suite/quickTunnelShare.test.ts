@@ -69,6 +69,10 @@ function started(
 
 const LISTED = { tunnelId: "quick-8080-1", port: 8080, url: "http://localhost:8080", tunnelUrl: URL_A };
 
+/** For the announcements where no QR code is asked for */
+const NO_PANELS = { show: () => true };
+const NO_EVENTS = () => ({ dispose: () => undefined });
+
 /** The manager as the announcement sees it, with one tunnel in the given state */
 const tunnels = (state: "running" | "stopped" | "exited") => ({
   quickTunnelState: () => state,
@@ -87,7 +91,7 @@ suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
   teardown(() => sandbox.restore());
 
   test("a connected tunnel's address is copied and said to be, once", async () => {
-    await announceQuickTunnel(tunnels("running"), started("connected"));
+    await announceQuickTunnel(tunnels("running"), NO_PANELS, started("connected"));
 
     assert.deepStrictEqual(desktop.clipboard.written, [URL_A]);
     assert.deepStrictEqual(desktop.said(), [`${RUNNING} ${COPIED}`]);
@@ -95,7 +99,7 @@ suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
   });
 
   test("the message names the tunnel", async () => {
-    await announceQuickTunnel(tunnels("running"), started("connected", "web"));
+    await announceQuickTunnel(tunnels("running"), NO_PANELS, started("connected", "web"));
 
     assert.deepStrictEqual(desktop.said(), [`Quick tunnel "web" is running at ${URL_A}. ${COPIED}`]);
   });
@@ -104,6 +108,7 @@ suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
     let connect!: (how: QuickTunnelConnection) => void;
     const announced = announceQuickTunnel(
       tunnels("running"),
+      NO_PANELS,
       started(new Promise<QuickTunnelConnection>((resolve) => (connect = resolve))),
     );
     await tick();
@@ -116,7 +121,7 @@ suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
   });
 
   test("a tunnel not connected in time is copied, with the words that say so", async () => {
-    await announceQuickTunnel(tunnels("running"), started("timeout"));
+    await announceQuickTunnel(tunnels("running"), NO_PANELS, started("timeout"));
 
     assert.deepStrictEqual(desktop.clipboard.written, [URL_A]);
     assert.deepStrictEqual(desktop.said(), [`${NOT_CONNECTED} ${COPIED}`]);
@@ -124,7 +129,7 @@ suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
 
   for (const how of ["stopped", "connected", "timeout", "exited"] as const) {
     test(`a tunnel that was stopped gets nothing, after a wait that ended as ${how}`, async () => {
-      await announceQuickTunnel(tunnels("stopped"), started(how));
+      await announceQuickTunnel(tunnels("stopped"), NO_PANELS, started(how));
 
       assert.deepStrictEqual([desktop.said(), desktop.errors, desktop.clipboard.written], [[], [], []]);
     });
@@ -136,7 +141,7 @@ suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
     ["timeout", "exited"],
   ] as const) {
     test(`a tunnel that ended by itself (${how}, then ${state}) gets the one error and no copy`, async () => {
-      await announceQuickTunnel(tunnels(state), started(how));
+      await announceQuickTunnel(tunnels(state), NO_PANELS, started(how));
 
       assert.deepStrictEqual(desktop.errors, [ENDED_EARLY]);
       assert.deepStrictEqual(desktop.said(), []);
@@ -155,7 +160,7 @@ suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
       return desktop.clipboard.text;
     };
 
-    await announceQuickTunnel({ ...tunnels("running"), quickTunnelState: () => state }, started("connected"));
+    await announceQuickTunnel({ ...tunnels("running"), quickTunnelState: () => state }, NO_PANELS, started("connected"));
 
     assert.deepStrictEqual([desktop.errors, desktop.clipboard.written], [[ENDED_EARLY], []]);
     await tokens.clear();
@@ -166,7 +171,7 @@ suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
       throw new Error("made-up refusal");
     };
 
-    await announceQuickTunnel(tunnels("running"), started("connected"));
+    await announceQuickTunnel(tunnels("running"), NO_PANELS, started("connected"));
 
     assert.deepStrictEqual(desktop.said(), [`${RUNNING} ${COPY_FAILED}`]);
   });
@@ -182,6 +187,7 @@ suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
 
     await announceQuickTunnel(
       tunnels("running"),
+      NO_PANELS,
       started("connected", undefined, "http://admin:made-up-password@localhost:8080"),
     );
 
@@ -269,7 +275,7 @@ suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
     test("a token on the clipboard is not overwritten", async () => {
       await tokens.copy("made-up-token-kept");
 
-      await announceQuickTunnel(tunnels("running"), started("connected"));
+      await announceQuickTunnel(tunnels("running"), NO_PANELS, started("connected"));
 
       assert.strictEqual(desktop.clipboard.text, "made-up-token-kept");
       assert.deepStrictEqual(desktop.said(), [`${RUNNING} ${TOKEN_KEPT}`]);
@@ -280,7 +286,7 @@ suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
       await tokens.clear();
       assert.strictEqual(desktop.clipboard.text, "");
 
-      await announceQuickTunnel(tunnels("running"), started("connected"));
+      await announceQuickTunnel(tunnels("running"), NO_PANELS, started("connected"));
 
       assert.strictEqual(desktop.clipboard.text, URL_A);
       assert.deepStrictEqual(desktop.said(), [`${RUNNING} ${COPIED}`]);
@@ -290,7 +296,7 @@ suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
       await tokens.copy("made-up-token-replaced");
       desktop.clipboard.text = "something else";
 
-      await announceQuickTunnel(tunnels("running"), started("connected"));
+      await announceQuickTunnel(tunnels("running"), NO_PANELS, started("connected"));
 
       assert.strictEqual(desktop.clipboard.text, URL_A);
     });
@@ -301,7 +307,7 @@ suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
       await tokens.copy("made-up-token-second");
       await tokens.tick(15_000);
 
-      await announceQuickTunnel(tunnels("running"), started("connected"));
+      await announceQuickTunnel(tunnels("running"), NO_PANELS, started("connected"));
 
       assert.strictEqual(desktop.clipboard.text, "made-up-token-second");
     });
@@ -310,7 +316,7 @@ suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
       (await tokens.copy("made-up-token-left")).dispose();
       await tokens.clear();
 
-      await announceQuickTunnel(tunnels("running"), started("connected"));
+      await announceQuickTunnel(tunnels("running"), NO_PANELS, started("connected"));
 
       assert.strictEqual(desktop.clipboard.text, "made-up-token-left");
     });
@@ -328,7 +334,7 @@ suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
         return answer;
       };
 
-      await announceQuickTunnel(tunnels("running"), started("connected"));
+      await announceQuickTunnel(tunnels("running"), NO_PANELS, started("connected"));
 
       assert.strictEqual(desktop.clipboard.text, "made-up-token-new");
       assert.deepStrictEqual(desktop.said(), [`${RUNNING} ${TOKEN_KEPT}`]);
@@ -341,7 +347,7 @@ suite("The ready message of a quick tunnel (TUNNEL-101)", () => {
         throw new Error("made-up refusal");
       };
 
-      await announceQuickTunnel(tunnels("running"), started("connected"));
+      await announceQuickTunnel(tunnels("running"), NO_PANELS, started("connected"));
 
       desktop.asFake.readText = read;
       assert.strictEqual(desktop.clipboard.text, "made-up-token-unread");
@@ -384,7 +390,7 @@ suite("Announcing a tunnel of the create command (TUNNEL-101)", () => {
     }) as never);
     registerQuickTunnelCommands({ subscriptions: [] } as unknown as vscode.ExtensionContext, {
       addQuickTunnel: async () => started(connected),
-      tunnelManager: { ...tunnels("running"), listOwnedTunnels: () => [] },
+      tunnelManager: { ...tunnels("running"), listOwnedTunnels: () => [], onTunnelEvent: NO_EVENTS },
     } as any);
     return create;
   }
@@ -451,7 +457,7 @@ suite("One message for each start of a quick tunnel (TUNNEL-101)", () => {
     const child = spawn.children[0];
     child.write(`INF |  ${URL_A}  |\n`, "stderr");
     const result = (await pending)!;
-    const done = announceQuickTunnel(manager, result);
+    const done = announceQuickTunnel(manager, NO_PANELS, result);
     // Without the message about the start itself
     const messages = async () => {
       await done;
@@ -535,6 +541,7 @@ suite("Open a quick tunnel in the browser (TUNNEL-101)", () => {
     getQuickTunnels: async () => listed,
     listOwnedTunnels: () => [],
     quickTunnelState: () => "running" as const,
+    onTunnelEvent: NO_EVENTS,
   };
 
   setup(() => {
@@ -670,14 +677,14 @@ suite("Open a quick tunnel in the browser (TUNNEL-101)", () => {
       beforePressing();
       return button;
     });
-    await announceQuickTunnel(manager, started("connected"));
+    await announceQuickTunnel(manager, NO_PANELS, started("connected"));
     return offered;
   }
 
   test("the ready message offers Open, which opens the address", async () => {
     const offered = await press("Open");
 
-    assert.strictEqual(offered[0], "Open");
+    assert.deepStrictEqual(offered, ["Open", "Show QR Code"]);
     assert.deepStrictEqual(opened, [`${URL_A}/`]);
   });
 
@@ -727,11 +734,15 @@ suite("Open a quick tunnel in the browser (TUNNEL-101)", () => {
       assert.deepStrictEqual(buttons, [
         "tunnelfy.copyQuickTunnelUrl",
         "tunnelfy.openQuickTunnel",
+        "tunnelfy.showQuickTunnelQr",
         "tunnelfy.stopQuickTunnel",
       ]);
     });
 
-    for (const [id, title] of [["tunnelfy.openQuickTunnel", "Open Quick Tunnel in Browser"]]) {
+    for (const [id, title] of [
+      ["tunnelfy.openQuickTunnel", "Open Quick Tunnel in Browser"],
+      ["tunnelfy.showQuickTunnelQr", "Show Quick Tunnel QR Code"],
+    ]) {
       test(`${id} is in the Command Palette as "Tunnelfy: ${title}"`, () => {
         const command = contributes.commands.find((entry: any) => entry.command === id);
 

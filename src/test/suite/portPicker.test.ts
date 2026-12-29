@@ -214,7 +214,10 @@ suite("Creating a quick tunnel from the box (TUNNEL-101)", () => {
       addQuickTunnel: async (...args: unknown[]) => {
         added.push(args);
       },
-      tunnelManager: { listOwnedTunnels: () => [{ pid: 4100 }, { pid: 4200 }] },
+      tunnelManager: {
+        listOwnedTunnels: () => [{ pid: 4100 }, { pid: 4200 }],
+        onTunnelEvent: () => ({ dispose: () => undefined }),
+      },
     } as any);
   });
 

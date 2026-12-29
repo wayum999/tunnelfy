@@ -1,9 +1,10 @@
-/** What a quick tunnel is given once it has an address: the ready message, the copy and Open */
+/** What a quick tunnel is given once it has an address: the ready message, the copy, Open and the QR code */
 import * as vscode from "vscode";
 import type { QuickTunnelResult, TunnelManager } from "../services/cloudflared";
 import { isTokenOnClipboard } from "../utils/clipboard";
 import { Logger, LogComponent } from "../utils/logger";
 import { Messages } from "../utils/messages";
+import type { QuickTunnelQrPanels } from "../views/quickTunnelQrPanel";
 
 /** Why the address is not on the clipboard */
 type NotCopied = "failed" | "token";
@@ -64,12 +65,28 @@ export async function openQuickTunnel(
 }
 
 /**
+ * Shows a quick tunnel's address as a QR code. No panel is opened for a tunnel that has stopped,
+ * which an old message, row or list can still name.
+ */
+export async function showQuickTunnelQr(
+  tunnels: Pick<TunnelManager, "getQuickTunnels">,
+  panels: Pick<QuickTunnelQrPanels, "show">,
+  tunnelId: string,
+): Promise<void> {
+  const tunnel = (await tunnels.getQuickTunnels()).find((listed) => listed.tunnelId === tunnelId);
+  if (!tunnel || !panels.show(tunnel)) {
+    await Messages.showInfo(Messages.QUICK_TUNNEL_GONE);
+  }
+}
+
+/**
  * Says once how the start of a new quick tunnel ended: waits for the connection, copies the
  * address and shows the ready message, or says that the tunnel ended first. A tunnel that
  * Tunnelfy was asked to stop gets neither, and the clipboard is left alone.
  */
 export async function announceQuickTunnel(
   tunnels: Pick<TunnelManager, "quickTunnelState" | "getQuickTunnels">,
+  panels: Pick<QuickTunnelQrPanels, "show">,
   result: QuickTunnelResult,
 ): Promise<void> {
   const { tunnelId, tunnelUrl, name } = result;
@@ -93,8 +110,14 @@ export async function announceQuickTunnel(
     how === "connected"
       ? Messages.QUICK_TUNNEL_RUNNING(tunnelUrl, name)
       : Messages.QUICK_TUNNEL_NOT_CONNECTED(tunnelUrl, name);
-  const chosen = await Messages.showInfo(`${running} ${AFTER_COPY[outcome]}`, Messages.QUICK_TUNNEL_OPEN_ACTION);
+  const chosen = await Messages.showInfo(
+    `${running} ${AFTER_COPY[outcome]}`,
+    Messages.QUICK_TUNNEL_OPEN_ACTION,
+    Messages.QUICK_TUNNEL_QR_ACTION,
+  );
   if (chosen === Messages.QUICK_TUNNEL_OPEN_ACTION) {
     await openQuickTunnel(tunnels, tunnelId);
+  } else if (chosen === Messages.QUICK_TUNNEL_QR_ACTION) {
+    await showQuickTunnelQr(tunnels, panels, tunnelId);
   }
 }

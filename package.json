@@ -221,6 +221,11 @@
           "group": "inline@2"
         },
         {
+          "command": "tunnelfy.showQuickTunnelQr",
+          "when": "view == tunnelfy-quick-tunnels && viewItem == quickTunnel",
+          "group": "inline@3"
+        },
+        {
           "command": "tunnelfy.stopQuickTunnel",
           "when": "view == tunnelfy-quick-tunnels && viewItem == quickTunnel",
           "group": "inline@4"
@@ -318,6 +323,13 @@
         "category": "Tunnelfy",
         "icon": "$(link-external)",
         "description": "Open a quick tunnel's address in the browser"
+      },
+      {
+        "command": "tunnelfy.showQuickTunnelQr",
+        "title": "Show Quick Tunnel QR Code",
+        "category": "Tunnelfy",
+        "icon": "$(device-mobile)",
+        "description": "Show a quick tunnel's address as a QR code for a phone"
       },
       {
         "command": "tunnelfy.refreshTunnels",

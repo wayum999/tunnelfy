@@ -109,6 +109,11 @@ export class Messages {
   static readonly QUICK_TUNNEL_NONE = "No quick tunnel is running.";
   static readonly QUICK_TUNNEL_GONE = "That quick tunnel has stopped, so its address no longer works.";
   static readonly QUICK_TUNNEL_NOT_OPENED = (url: string) => `The browser was not opened. The address is ${url}.`;
+  static readonly QUICK_TUNNEL_QR_ACTION = "Show QR Code";
+  static readonly QUICK_TUNNEL_PICK_QR = "Select a quick tunnel to show as a QR code";
+  static readonly QUICK_TUNNEL_QR_TITLE = (port: number, name?: string) => `QR code: ${name || `Port ${port}`}`;
+  static readonly QUICK_TUNNEL_QR_SCAN = "Scan this with your phone's camera.";
+  static readonly QUICK_TUNNEL_QR_STOPPED = "This quick tunnel has stopped. Its address no longer works.";
   static readonly QUICK_TUNNEL_STOPPED = (
     name?: string,
     port?: string | number,

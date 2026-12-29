@@ -2,8 +2,9 @@ import * as assert from "assert";
 import * as vscode from "vscode";
 import * as sinon from "sinon";
 import * as cloudflaredUtils from "../../utils/cloudflaredUtils";
+import * as walkthroughProgress from "../../services/walkthroughProgress";
 import { registerQuickTunnelCommands } from "../../commands/quickTunnelCommands";
-import { announceQuickTunnel } from "../../commands/quickTunnelShare";
+import { announceQuickTunnel, openQuickTunnel, showQuickTunnelQr } from "../../commands/quickTunnelShare";
 import { QuickTunnelTreeItem } from "../../views/quickTunnelTreeView";
 import { QuickTunnelConnection, QuickTunnelResult, TunnelManager } from "../../services/cloudflared";
 import { TunnelProcessRegistry } from "../../services/cloudflared/TunnelProcessRegistry";
@@ -1011,5 +1012,96 @@ suite("Open a quick tunnel in the browser (TUNNEL-101)", () => {
         assert.ok(!contributes.menus.commandPalette.some((entry: any) => entry.command === id));
       });
     }
+  });
+});
+
+// stepReached is a stand-in: what is reported is recorded, and no context key is set
+suite("The Get Started steps of a quick tunnel", () => {
+  let sandbox: sinon.SinonSandbox;
+  let reached: sinon.SinonStub;
+  let openExternal: sinon.SinonStub;
+
+  setup(() => {
+    sandbox = sinon.createSandbox();
+    fakeDesktop(sandbox);
+    reached = sandbox.stub(walkthroughProgress, "stepReached");
+    openExternal = sandbox.stub(vscode.env, "openExternal").resolves(true);
+  });
+
+  teardown(() => sandbox.restore());
+
+  test("a connected tunnel reports the first step, once", async () => {
+    await announceQuickTunnel(tunnels("running"), NO_PANELS, started("connected"));
+
+    assert.deepStrictEqual(reached.args, [["quickTunnel"]]);
+  });
+
+  for (const [what, how, state] of [
+    ["is not connected in time", "timeout", "running"],
+    ["was stopped while it was awaited", "stopped", "stopped"],
+    ["was stopped after it connected", "connected", "stopped"],
+    ["ended before it connected", "exited", "exited"],
+    ["ended after it connected", "connected", "exited"],
+  ] as const) {
+    test(`a tunnel that ${what} reports nothing`, async () => {
+      await announceQuickTunnel(tunnels(state), NO_PANELS, started(how));
+
+      assert.deepStrictEqual(reached.args, []);
+    });
+  }
+
+  test("an address the browser opened reports the second step, once", async () => {
+    await openQuickTunnel(tunnels("running"), LISTED.tunnelId);
+
+    assert.deepStrictEqual(reached.args, [["openAddress"]]);
+  });
+
+  test("opening the address of a tunnel that is gone reports nothing", async () => {
+    await openQuickTunnel(tunnels("stopped"), LISTED.tunnelId);
+
+    assert.deepStrictEqual(reached.args, []);
+  });
+
+  for (const [what, refuse] of [
+    ["is declined", () => openExternal.resolves(false)],
+    ["fails", () => openExternal.rejects(new Error("made-up failure"))],
+  ] as const) {
+    test(`when opening ${what}, nothing is reported`, async () => {
+      refuse();
+
+      await openQuickTunnel(tunnels("running"), LISTED.tunnelId);
+
+      assert.deepStrictEqual(reached.args, []);
+    });
+  }
+
+  test("a shown QR code reports the second step, once", async () => {
+    await showQuickTunnelQr(tunnels("running"), NO_PANELS, LISTED.tunnelId);
+
+    assert.deepStrictEqual(reached.args, [["openAddress"]]);
+  });
+
+  test("the QR code of a tunnel that is gone reports nothing", async () => {
+    await showQuickTunnelQr(tunnels("stopped"), NO_PANELS, LISTED.tunnelId);
+
+    assert.deepStrictEqual(reached.args, []);
+  });
+
+  test("a QR code panel that is not shown reports nothing", async () => {
+    await showQuickTunnelQr(tunnels("running"), { show: () => false }, LISTED.tunnelId);
+
+    assert.deepStrictEqual(reached.args, []);
+  });
+
+  test("a QR code panel that fails to open reports nothing", async () => {
+    const panels = {
+      show: (): boolean => {
+        throw new Error("made-up failure");
+      },
+    };
+
+    await assert.rejects(showQuickTunnelQr(tunnels("running"), panels, LISTED.tunnelId), /made-up failure/);
+
+    assert.deepStrictEqual(reached.args, []);
   });
 });
